@@ -1,0 +1,76 @@
+/**
+ * Environment configuration. Parsed and validated once at startup so a missing
+ * or malformed secret fails fast with a clear message instead of at first use.
+ */
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+dotenv.config({ quiet: true });
+
+const digits = z.string().regex(/^\d{8,15}$/, 'digits only, with country code, no +');
+const bool = z
+  .enum(['true', 'false'])
+  .default('true')
+  .transform((v) => v === 'true');
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().positive().default(3000),
+    LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+    /** Replaces [BRAND] in prompts/sales_agent.md at load time. */
+    BRAND_NAME: z.string().trim().min(1).default('Test Store'),
+
+    MESSAGING_PROVIDER: z.enum(['simulator', 'meta_test', 'meta_live']).default('simulator'),
+    LLM_PROVIDER: z.enum(['mock', 'free', 'claude']).default('mock'),
+    /** Google AI Studio key. Required only when LLM_PROVIDER=free. */
+    GEMINI_API_KEY: z.string().optional().default(''),
+    GEMINI_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like gemini-3.6-flash').default('gemini-3.6-flash'),
+    /** Gemini 3 thinking level. "low" keeps replies fast; empty = model default. */
+    GEMINI_THINKING_LEVEL: z.enum(['', 'low', 'medium', 'high']).default('low'),
+    SHEETS_PROVIDER: z.enum(['csv', 'google_sheets']).default('csv'),
+    ALERT_PROVIDER: z.enum(['console', 'telegram', 'whatsapp']).default('console'),
+
+    DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+    DATABASE_SSL: bool,
+    DATABASE_CA_CERT: z.string().optional().default(''),
+    DB_SCHEMA: z
+      .string()
+      .regex(/^[a-z_][a-z0-9_]*$/, 'lowercase letters, digits and underscore only')
+      .default('public'),
+
+    META_APP_SECRET: z.string().min(8),
+    META_VERIFY_TOKEN: z.string().min(8),
+    META_ACCESS_TOKEN: z.string().min(1),
+    META_PHONE_NUMBER_ID: z.string().regex(/^\d+$/),
+    META_WABA_ID: z.string().regex(/^\d+$/),
+    META_BUSINESS_NUMBER: digits,
+    META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v26.0'),
+
+    SIMULATOR_GRAPH_PORT: z.coerce.number().int().positive().default(4001),
+    SIMULATOR_GRAPH_URL: z.url().default('http://localhost:4001'),
+    SIMULATOR_WEBHOOK_URL: z.url().default('http://localhost:3000/webhook'),
+
+    OWNER_ADMIN_NUMBER: digits,
+  })
+  .superRefine((cfg, ctx) => {
+    if (cfg.LLM_PROVIDER === 'free' && cfg.GEMINI_API_KEY.trim().length < 20) {
+      ctx.addIssue({ code: 'custom', path: ['GEMINI_API_KEY'], message: 'required when LLM_PROVIDER=free' });
+    }
+  });
+
+export type Env = z.infer<typeof envSchema>;
+
+export function parseEnv(source: NodeJS.ProcessEnv): Env {
+  const result = envSchema.safeParse(source);
+  if (!result.success) {
+    const problems = result.error.issues
+      .map((i) => `  - ${i.path.join('.')}: ${i.message}`)
+      .join('\n');
+    throw new Error(`Invalid environment configuration (check your .env):\n${problems}`);
+  }
+  return result.data;
+}
+
+export const env: Env = parseEnv(process.env);

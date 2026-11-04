@@ -1,0 +1,13 @@
+/** Owner alert channel. Console during build; production channel chosen in Phase 9. */
+export interface HandoffAlert {
+  customerName?: string;
+  phone: string;
+  source: string;
+  reason: string;
+  summary: string;
+}
+
+export interface AlertProvider {
+  sendHandoffAlert(alert: HandoffAlert): Promise<void>;
+  sendText(text: string): Promise<void>;
+}

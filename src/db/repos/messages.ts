@@ -1,0 +1,107 @@
+﻿/** Data access for messages. The UNIQUE wamid column is what deduplicates Meta retries. */
+import type { MediaInfo, Pricing } from '../../webhook/types.js';
+import { type Db, pool } from '../pool.js';
+
+export type Sender = 'customer' | 'ai' | 'owner';
+
+export interface NewMessage {
+  conversationId: number;
+  wamid: string;
+  direction: 'in' | 'out';
+  sender: Sender;
+  origin?: 'live' | 'history';
+  type: string;
+  body?: string;
+  media?: MediaInfo;
+  contextWamid?: string;
+  raw?: unknown;
+  sentAt: Date;
+}
+
+/** Inserts a message. Returns false if this wamid was already stored (duplicate). */
+export async function insertIfNew(m: NewMessage, db: Db = pool): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `INSERT INTO messages
+       (conversation_id, wamid, direction, sender, origin, type, body, media, context_wamid, raw, sent_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     ON CONFLICT (wamid) DO NOTHING`,
+    [
+      m.conversationId,
+      m.wamid,
+      m.direction,
+      m.sender,
+      m.origin ?? 'live',
+      m.type,
+      m.body ?? null,
+      m.media ?? null,
+      m.contextWamid ?? null,
+      m.raw === undefined ? null : JSON.stringify(m.raw),
+      m.sentAt,
+    ],
+  );
+  return rowCount === 1;
+}
+
+export interface HistoryMessage {
+  sender: Sender;
+  type: string;
+  body: string | null;
+  media: MediaInfo | null;
+  sentAt: Date;
+}
+
+/**
+ * Last `limit` messages of a conversation (customer, AI and owner, live and history sync), oldest first.
+ * Meta timestamps have whole-second precision but our own sends have milliseconds, so order by the
+ * second first and then by insert order (id); otherwise an owner message in the same second as an
+ * AI reply could be sorted before it.
+ */
+export async function recentForConversation(
+  conversationId: number,
+  limit: number,
+  db: Db = pool,
+): Promise<HistoryMessage[]> {
+  const { rows } = await db.query<{
+    sender: Sender;
+    type: string;
+    body: string | null;
+    media: MediaInfo | null;
+    sent_at: Date;
+  }>(
+    `SELECT sender, type, body, media, sent_at FROM (
+       SELECT sender, type, body, media, sent_at, id FROM messages
+        WHERE conversation_id = $1
+        ORDER BY date_trunc('second', sent_at) DESC, id DESC
+        LIMIT $2
+     ) recent ORDER BY date_trunc('second', sent_at) ASC, id ASC`,
+    [conversationId, limit],
+  );
+  return rows.map((r) => ({ sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }));
+}
+
+/**
+ * Status ordering so a late "delivered" never overwrites "read".
+ * "failed" always wins; pricing is kept from whichever status carried it.
+ */
+export async function applyStatus(
+  wamid: string,
+  status: string,
+  pricing: Pricing | undefined,
+  db: Db = pool,
+): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE messages SET
+       delivery_status = CASE
+         WHEN $2::text = 'failed' THEN 'failed'
+         WHEN delivery_status = 'failed' THEN delivery_status
+         WHEN COALESCE(array_position(ARRAY['sent','delivered','read','played'], delivery_status), 0)
+              >= COALESCE(array_position(ARRAY['sent','delivered','read','played'], $2::text), 0)
+           THEN delivery_status
+         ELSE $2::text
+       END,
+       pricing = COALESCE($3::jsonb, pricing)
+     WHERE wamid = $1`,
+    [wamid, status, pricing ?? null],
+  );
+  return (rowCount ?? 0) > 0;
+}

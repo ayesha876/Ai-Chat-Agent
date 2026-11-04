@@ -1,0 +1,171 @@
+/**
+ * Handles each parsed webhook event: stores it, applies takeover state, and
+ * decides whether the AI should reply.
+ *
+ * Idempotency: the dedupe insert and all of its side effects (referral, mode
+ * change) commit in ONE transaction. If anything fails, everything rolls back
+ * and Meta's retry processes the message again from scratch.
+ */
+import type { Adapters } from '../adapters/index.js';
+import { env } from '../config/env.js';
+import { rules } from '../config/rules.js';
+import { withTransaction } from '../db/pool.js';
+import * as conversations from '../db/repos/conversations.js';
+import { logEvent } from '../db/repos/eventLog.js';
+import * as messages from '../db/repos/messages.js';
+import type {
+  CustomerMessageEvent,
+  HistoryEvent,
+  InboundEvent,
+  OwnerEchoEvent,
+  StatusEvent,
+} from '../webhook/types.js';
+import { runInBackground } from './background.js';
+import { detectEntrySource, opensFreeWindow } from './entrySource.js';
+import { replyToCustomer } from './reply.js';
+
+const HOUR_MS = 3_600_000;
+
+/** Message types that are stored but never answered (a reaction is not a question). */
+const NO_REPLY_TYPES = new Set(['reaction', 'unsupported', 'system', 'errors', 'ephemeral']);
+
+async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent): Promise<void> {
+  // Owner's personal number = admin channel, never a customer chat and never sent to the AI.
+  if (e.from === env.OWNER_ADMIN_NUMBER) {
+    await logEvent('admin_message', null, { wamid: e.wamid, text: e.text, note: 'admin commands arrive in Phase 5' });
+    return;
+  }
+
+  const result = await withTransaction(async (tx) => {
+    const convo = await conversations.upsertOnCustomerMessage(e.from, e.profileName, e.timestamp, tx);
+    const isNew = await messages.insertIfNew(
+      {
+        conversationId: convo.id,
+        wamid: e.wamid,
+        direction: 'in',
+        sender: 'customer',
+        type: e.type,
+        body: e.text,
+        media: e.media,
+        contextWamid: e.contextWamid,
+        raw: e.raw,
+        sentAt: e.timestamp,
+      },
+      tx,
+    );
+    if (isNew && e.referral) {
+      const source = detectEntrySource(e.referral);
+      const freeUntil = opensFreeWindow(e.referral)
+        ? new Date(e.timestamp.getTime() + rules.entry_points.free_window_hours * HOUR_MS)
+        : null;
+      await conversations.setReferral(convo.id, source, e.referral, freeUntil, tx);
+    }
+    return { convo, isNew };
+  });
+
+  const { convo, isNew } = result;
+  if (!isNew) {
+    await logEvent('duplicate_ignored', convo.id, { wamid: e.wamid });
+    return;
+  }
+  if (convo.mode !== 'ai') return; // owner is handling this chat: AI stays silent
+  if (NO_REPLY_TYPES.has(e.type)) {
+    await logEvent('no_reply_type', convo.id, { wamid: e.wamid, type: e.type });
+    return;
+  }
+
+  // Phase 3 moves this to a DB-backed debounce job, so a crash here cannot lose the reply.
+  runInBackground(`reply:${convo.id}`, () => replyToCustomer(adapters, convo.id, e.wamid));
+}
+
+async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
+  if (e.to === env.OWNER_ADMIN_NUMBER) {
+    await logEvent('owner_echo_ignored', null, { wamid: e.wamid, reason: 'admin_chat' });
+    return;
+  }
+
+  const handled = await withTransaction(async (tx) => {
+    const convo = await conversations.ensure(e.to, tx);
+    // A conflict means either a retry we already applied, or a message we sent
+    // through the API (not an owner takeover). Both are safe to ignore.
+    const inserted = await messages.insertIfNew(
+      {
+        conversationId: convo.id,
+        wamid: e.wamid,
+        direction: 'out',
+        sender: 'owner',
+        type: e.type,
+        body: e.text,
+        media: e.media,
+        raw: e.raw,
+        sentAt: e.timestamp,
+      },
+      tx,
+    );
+    if (!inserted) return false;
+
+    await conversations.touchOwnerMessage(convo.id, e.timestamp, tx);
+    const previous = await conversations.setMode(convo.id, 'human', 'owner_echo', tx);
+    if (previous !== 'human') {
+      await logEvent('mode_change', convo.id, { from: previous, to: 'human', reason: 'owner_echo', wamid: e.wamid }, tx);
+    }
+    return true;
+  });
+
+  if (!handled) {
+    await logEvent('owner_echo_ignored', null, { wamid: e.wamid, reason: 'already_stored' });
+  }
+}
+
+async function handleStatus(e: StatusEvent): Promise<void> {
+  const matched = await messages.applyStatus(e.wamid, e.status, e.pricing);
+  if (!matched) {
+    await logEvent('status_unmatched', null, { wamid: e.wamid, status: e.status });
+  }
+}
+
+async function handleHistory(e: HistoryEvent): Promise<void> {
+  let stored = 0;
+  // Each insert is idempotent on wamid, so a retried chunk is safe without a transaction.
+  for (const thread of e.threads) {
+    const convo = await conversations.ensure(thread.customer);
+    for (const m of thread.messages) {
+      const fromBusiness = m.from === env.META_BUSINESS_NUMBER;
+      const inserted = await messages.insertIfNew({
+        conversationId: convo.id,
+        wamid: m.wamid,
+        direction: fromBusiness ? 'out' : 'in',
+        sender: fromBusiness ? 'owner' : 'customer',
+        origin: 'history',
+        type: m.type,
+        body: m.text,
+        media: m.media,
+        sentAt: m.timestamp,
+      });
+      if (inserted) stored++;
+    }
+  }
+  // History is past context only: it never triggers a reply or a mode change.
+  await logEvent('history_sync', null, { phase: e.phase, chunkOrder: e.chunkOrder, progress: e.progress, stored });
+}
+
+export async function handleEvent(adapters: Adapters, e: InboundEvent): Promise<void> {
+  switch (e.kind) {
+    case 'customer_message':
+      return handleCustomerMessage(adapters, e);
+    case 'owner_echo':
+      return handleOwnerEcho(e);
+    case 'status':
+      return handleStatus(e);
+    case 'history':
+      return handleHistory(e);
+    case 'history_error':
+      return logEvent('history_declined', null, { errors: e.errors });
+    case 'app_state_sync':
+      return logEvent('app_state_sync', null, { raw: e.raw });
+    case 'account_update':
+      return logEvent('account_update', null, { raw: e.raw });
+    case 'unknown':
+      return logEvent('unknown_webhook', null, { field: e.field });
+  }
+}

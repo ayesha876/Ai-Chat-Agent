@@ -1,0 +1,21 @@
+# Business rules. Edit freely; the server reads this file at startup.
+# Phase 1 uses "entry_points"; Phase 2 adds "agent". Later phases add debounce,
+# handoff rules, auto-return timer, cost settings, etc.
+
+entry_points:
+  # How long the Meta free entry point window stays open after a
+  # Click-to-WhatsApp ad message. Meta's docs currently say 72h in some places
+  # and "up to 7 days" in others, so it is configurable. Refined in Phase 7.
+  free_window_hours: 72
+
+agent:
+  # How many recent messages (customer, AI and owner) are sent to the AI as chat history.
+  history_messages: 20
+  # Human-like pause before the reply is sent, while the typing indicator shows.
+  # pause = min_seconds + seconds_per_char x reply length, capped at max_seconds.
+  # Time already spent generating the reply counts toward the pause.
+  # Always 0 when NODE_ENV=test (automated tests).
+  reply_delay:
+    min_seconds: 2
+    seconds_per_char: 0.04
+    max_seconds: 8
