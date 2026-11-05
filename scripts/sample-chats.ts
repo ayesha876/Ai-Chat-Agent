@@ -132,7 +132,7 @@ function jsonLabel(attempts: number, evs: Ev[]): string {
   return 'RETRIED (invalid 1st, valid 2nd)';
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const PAUSE_MS = 4000; // stay under the free-tier requests-per-minute limit
+const PAUSE_MS = 13_000; // ~4-5 requests per minute: stays under the free-tier per-minute limit
 
 // ---------- run ----------
 const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID, businessNumber: env.META_BUSINESS_NUMBER };
@@ -186,9 +186,14 @@ const totals = { replies: 0, lang: 0, short: 0, noBot: 0, oneQ: 0, json: 0, emoj
 const out: string[] = [`# Live sample chats — model ${env.GEMINI_MODEL}, brand "${env.BRAND_NAME}"`, ''];
 
 const only = (process.argv[2] ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
-const selected = only.length ? CHATS.filter((c) => only.includes(c.id)) : CHATS;
+const unknown = only.filter((id) => !CHATS.some((c) => c.id === id));
+if (unknown.length) throw new Error(`Unknown chat id(s): ${unknown.join(', ')}`);
+// Run in the order given on the command line (priority order).
+const selected = only.length ? only.map((id) => CHATS.find((c) => c.id === id) as Chat) : CHATS;
+const status = new Map<string, 'CHECK' | 'PENDING' | 'STOPPED (quota)'>(selected.map((c) => [c.id, 'PENDING']));
+let quotaGone = false;
 
-for (const chat of selected) {
+chats: for (const chat of selected) {
   const waId = `92300777${String(CHATS.indexOf(chat) + 1).padStart(4, '0')}`;
   out.push(`## ${chat.id} · ${chat.lang} · ${chat.topic}`);
   for (const turn of chat.turns) {
@@ -216,6 +221,13 @@ for (const chat of selected) {
     }
     if (replies.length === 0) {
       const errs = failuresOf(failed).map((f) => f.error).join('; ');
+      if (errs.includes('daily quota')) {
+        // Out of requests for today: stop; this chat and the rest stay pending.
+        quotaGone = true;
+        status.set(chat.id, 'STOPPED (quota)');
+        out.push('**AI:** _(STOPPED: Gemini daily quota used up — this chat and the remaining ones are still pending)_', '');
+        break chats;
+      }
       const why = failed?.data.reason === 'llm_error' ? `LLM API error: ${errs}` : `invalid JSON twice: ${errs}`;
       out.push(failed ? `**AI:** _(nothing sent → silent handoff to owner; ${why})_` : '**AI:** _(no reply: chat is with owner)_');
       out.push('');
@@ -249,9 +261,14 @@ for (const chat of selected) {
     out.push('');
     await sleep(PAUSE_MS);
   }
+  status.set(chat.id, 'CHECK'); // ran to the end; pass/fail is decided by reading the replies
 }
 
 const t = totals;
+out.push('## Status per chat', '');
+for (const [id, s] of status) out.push(`- ${id}: ${s === 'CHECK' ? 'ran — review replies above' : s}`);
+if (quotaGone) out.push('', '**Gemini daily quota ran out during this run.** Rerun the PENDING ids after the next reset.');
+out.push('');
 out.push('## Totals', '');
 out.push(`AI turns: ${t.replies}`);
 out.push(`Language mirrored ${t.lang}/${t.replies} · Short ${t.short}/${t.replies} · No bot phrases ${t.noBot}/${t.replies} · One question ${t.oneQ}/${t.replies} · Emoji rule ${t.emoji}/${t.replies} · Valid JSON ${t.json}/${t.replies}`);

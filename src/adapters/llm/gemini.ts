@@ -54,7 +54,14 @@ interface GeminiResponse {
     thoughtsTokenCount?: number;
   };
   modelVersion?: string;
-  error?: { message?: string; status?: string };
+  error?: { message?: string; status?: string; details?: { violations?: { quotaId?: string }[] }[] };
+}
+
+/** "daily quota" when Google says the per-day limit is used up (retrying cannot help until reset). */
+function quotaKind(data: GeminiResponse): 'daily quota' | 'rate limit' | undefined {
+  const ids = (data.error?.details ?? []).flatMap((d) => d.violations ?? []).map((v) => v.quotaId ?? '');
+  if (ids.some((id) => /PerDay/i.test(id))) return 'daily quota';
+  return ids.length ? 'rate limit' : undefined;
 }
 
 /**
@@ -138,7 +145,9 @@ export class GeminiProvider implements LLMProvider {
 
     if (!res.ok) {
       const detail = data.error?.status ?? 'error';
-      throw new GeminiError(`Gemini HTTP ${res.status} ${detail}`, res.status, RETRY_HTTP.has(res.status));
+      const quota = res.status === 429 ? quotaKind(data) : undefined;
+      const retryable = RETRY_HTTP.has(res.status) && quota !== 'daily quota';
+      throw new GeminiError(`Gemini HTTP ${res.status} ${detail}${quota ? ` (${quota})` : ''}`, res.status, retryable);
     }
 
     const candidate = data.candidates?.[0];

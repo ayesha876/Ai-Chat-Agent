@@ -101,6 +101,27 @@ describe('GeminiProvider', () => {
     expect(out.text).toContain('hi');
   });
 
+  it('a used-up DAILY quota is not retried and says so; a per-minute limit is retried', async () => {
+    const quota429 = (quotaId: string) =>
+      new Response(
+        JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', details: [{ violations: [{ quotaId }] }] } }),
+        { status: 429 },
+      );
+    const daily = vi.fn(async () => quota429('GenerateRequestsPerDayPerProjectPerModel-FreeTier'));
+    const err = await provider(daily as unknown as typeof fetch)
+      .complete({ systemPrompt: 'S', history })
+      .catch((e: GeminiError) => e);
+    expect(daily).toHaveBeenCalledTimes(1);
+    expect(err).toMatchObject({ message: 'Gemini HTTP 429 RESOURCE_EXHAUSTED (daily quota)', retryable: false });
+
+    const perMinute = vi
+      .fn()
+      .mockResolvedValueOnce(quota429('GenerateRequestsPerMinutePerProjectPerModel-FreeTier'))
+      .mockResolvedValueOnce(okResponse('{}'));
+    await provider(perMinute).complete({ systemPrompt: 'S', history });
+    expect(perMinute).toHaveBeenCalledTimes(2);
+  });
+
   it('retries network errors', async () => {
     const fetchImpl = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(okResponse('{}'));
     await provider(fetchImpl).complete({ systemPrompt: 'S', history });

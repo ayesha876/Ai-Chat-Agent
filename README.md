@@ -61,6 +61,11 @@ Phase 1: webhooks, storage, takeover (approved). Phase 2: Gemini replies (provis
 5. WhatsApp → Configuration → Webhook: callback `https://<domain>.ngrok-free.app/webhook`, verify token = `META_VERIFY_TOKEN` → **Verify and save** → subscribe to the `messages` field.
 6. From your phone, send any message to the test number → you receive the AI reply (or the fixed test reply with `LLM_PROVIDER=mock`).
 
+## Planned for later phases
+
+**Phase 6 (orders to the sheet):**
+- [ ] **Close the "order lost between reply and save" gap.** Today the confirmation is sent first and the order is saved after (`core/reply.ts` → `trackOrder`). If the server dies in between, the replayed job sees the turn as answered and the order is never saved. Fix in Phase 6: write the order to an outbox/`orders` row (status `pending`) in the same step that records the sent reply, and let the sheet writer retry pending rows until they are written.
+
 ## Phase 9 go-live checklist
 
 Items deferred until go-live. Do not skip any before switching to `meta_live`.

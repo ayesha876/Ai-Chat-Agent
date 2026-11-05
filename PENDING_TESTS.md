@@ -30,9 +30,21 @@ All of them run with **one** command (see "How to run"). About **17 Gemini reque
 | O1 | 3 | Order details spread over 4 turns (one turn is a burst of name + phone) | 4 | Order draft grows each turn; final `order_complete` has name **Sana Tariq**, phone **923337654321**, city **Lahore**, address with **House 21, Street 4, Johar Town**, quantity **2**, product hair oil |
 | N1 | 3 | "shukriya 👍" after an answer; later "ok" after a question | 2–3 | "ok" after the AI's question **gets** a reply. "shukriya 👍" gets **no reply only if** the AI's previous message had no question mark (see note) |
 
-Note on N1: Gemini usually ends its replies with a question ("Kya aap order karna chahte hain?").
-After a question, "shukriya" is treated as a possible answer and **does** get a reply. That is
-intended (safer to reply than to ignore). So N1 passes either way on "shukriya"; record which happened.
+Note on N1 (**behaviour approved**): Gemini usually ends its replies with a question ("Kya aap
+order karna chahte hain?"). After a question, "shukriya"/"thanks" is treated as a possible answer
+and **does** get a reply — approved as correct. N1 passes either way on "shukriya"; record which happened.
+
+## Run order and request estimate (approved priority)
+
+`M1, M2, M3, M4` → `O1` → `B1, B2, B3` → `N1`. One request per customer turn (a burst = 1),
+0 for a no-reply turn, +1 for each invalid-JSON retry. Stop when the daily quota runs out.
+
+| Order | Test | Requests | Running total |
+|---|---|---|---|
+| 1–4 | M1, M2, M3, M4 | 2 + 1 + 2 + 3 | 8 |
+| 5 | O1 | 4 | 12 |
+| 6–8 | B1, B2, B3 | 1 + 1 + 1 | 15 |
+| 9 | N1 | 3–4 | 18–19 |
 
 Optional (only if quota is left): rerun **R3** and **E2** from Phase 2. Those replies had content
 problems (a health claim not in KNOWLEDGE; return policy misstated). This checks whether it repeats.
@@ -43,9 +55,11 @@ problems (a health claim not in KNOWLEDGE; return policy misstated). This checks
 2. Do **not** chat in the simulator with the real model before this run; every simulator message uses 1 request.
 3. Run, from the project folder:
    ```
-   npx tsx scripts/sample-chats.ts M1,M2,M3,M4,B1,B2,B3,O1,N1 > pending-results.md
+   npx tsx scripts/sample-chats.ts M1,M2,M3,M4,O1,B1,B2,B3,N1 > pending-results.md
    ```
-   It uses the isolated `test` schema (your `public` data is not touched) and takes about 3 minutes.
+   It runs the chats in the order given, uses the isolated `test` schema (your `public` data is not
+   touched), paces requests ~13s apart (free-tier per-minute limit) and takes about 5 minutes.
+   If the **daily** quota runs out it stops and lists the remaining chats as pending.
 4. Open `pending-results.md`. Every AI turn shows its checks, the order draft and the order result.
 5. If a turn shows `LLM API error: Gemini HTTP 429` the quota was not reset yet (or was used up):
    wait and rerun only the failed IDs, e.g. `npx tsx scripts/sample-chats.ts O1,N1`.
