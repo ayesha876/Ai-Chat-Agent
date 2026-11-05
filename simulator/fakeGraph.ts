@@ -9,7 +9,7 @@ import express from 'express';
 import { newWamid } from './payloads.js';
 
 export interface OutboundRecord {
-  kind: 'text' | 'template' | 'read_typing' | 'other';
+  kind: 'text' | 'template' | 'read_typing' | 'read' | 'other';
   to?: string;
   body?: string;
   wamid?: string;
@@ -24,6 +24,7 @@ export interface FakeGraphOptions {
   onOutbound?: (record: OutboundRecord) => void;
 }
 
+/** 'read_typing' = any read-receipt call (with or without typing). */
 export type CallKind = 'send' | 'read_typing' | 'any';
 
 export interface FakeGraph {
@@ -58,7 +59,7 @@ export async function startFakeGraph(opts: FakeGraphOptions): Promise<FakeGraph>
     }
 
     if (body.status === 'read') {
-      const record: OutboundRecord = { kind: 'read_typing', payload: body, at: new Date() };
+      const record: OutboundRecord = { kind: body.typing_indicator ? 'read_typing' : 'read', payload: body, at: new Date() };
       outbound.push(record);
       opts.onOutbound?.(record);
       res.json({ success: true });

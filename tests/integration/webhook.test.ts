@@ -1,7 +1,7 @@
 import request from 'supertest';
 import type { Express } from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createAdapters } from '../../src/adapters/index.js';
+import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import { FIXED_TEST_REPLY } from '../../src/adapters/llm/mock.js';
 import { env } from '../../src/config/env.js';
 import { drainBackground } from '../../src/core/background.js';
@@ -11,10 +11,11 @@ import { pool } from '../../src/db/pool.js';
 import * as conversations from '../../src/db/repos/conversations.js';
 import type { FakeGraph } from '../../simulator/fakeGraph.js';
 import * as P from '../../simulator/payloads.js';
-import { ids, postSigned, q, setup } from './helpers.js';
+import { ids, postSigned, q, settle, setup } from './helpers.js';
 
 let app: Express;
 let graph: FakeGraph;
+let adapters: Adapters;
 let n = 0;
 /** Fresh customer number per test so tests don't interfere. */
 const nextCustomer = () => `9230010000${String(++n).padStart(2, '0')}`;
@@ -35,7 +36,7 @@ async function msgs(waId: string) {
 const sentTo = (waId: string) => graph.outbound.filter((o) => o.kind === 'text' && o.to === waId);
 
 beforeAll(async () => {
-  ({ app, graph } = await setup());
+  ({ app, graph, adapters } = await setup());
 });
 
 afterAll(async () => {
@@ -74,7 +75,7 @@ describe('POST /webhook security', () => {
     const waId = nextCustomer();
     const [before] = await q<{ n: string }>('SELECT count(*) AS n FROM webhook_events');
     const res = await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }), 'sha256=deadbeef');
-    await drainBackground();
+    await settle(adapters);
     expect(res.status).toBe(401);
     expect(await convo(waId)).toBeUndefined();
     expect(sentTo(waId)).toHaveLength(0);
@@ -97,7 +98,7 @@ describe('customer text message', () => {
   it('stores conversation + message and sends the fixed test reply', async () => {
     const waId = nextCustomer();
     const res = await postSigned(app, P.customerText(ids, { from: waId, name: 'Ayesha', body: 'Price kya hai?' }));
-    await drainBackground();
+    await settle(adapters);
     expect(res.status).toBe(200);
 
     const c = await convo(waId);
@@ -119,7 +120,7 @@ describe('customer text message', () => {
   it('keeps Urdu script and emoji intact', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'علی', body: 'قیمت کیا ہے؟ 👍' }));
-    await drainBackground();
+    await settle(adapters);
     const [first] = await msgs(waId);
     expect(first?.body).toBe('قیمت کیا ہے؟ 👍');
     expect((await convo(waId))?.customer_name).toBe('علی');
@@ -140,7 +141,7 @@ describe('dedupe', () => {
     const payload = P.customerText(ids, { from: waId, name: 'X', body: 'hello' });
     const first = await postSigned(app, payload);
     const second = await postSigned(app, payload);
-    await drainBackground();
+    await settle(adapters);
     expect([first.status, second.status]).toEqual([200, 200]);
     expect((await msgs(waId)).filter((m) => m.sender === 'customer')).toHaveLength(1);
     expect(sentTo(waId)).toHaveLength(1);
@@ -154,7 +155,7 @@ describe('ad referrals and entry source', () => {
     const waId = nextCustomer();
     const referral = P.fbAdReferral('AD-FB-1', 'Winter Sale 20% off');
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'Info?', referral }));
-    await drainBackground();
+    await settle(adapters);
     const c = await convo(waId);
     expect(c?.entry_source).toBe('fb');
     expect(c?.referral).toMatchObject({ source_id: 'AD-FB-1', headline: 'Winter Sale 20% off', ctwa_clid: referral.ctwa_clid });
@@ -167,14 +168,14 @@ describe('ad referrals and entry source', () => {
   it('Instagram CTWA ad: source ig', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'Info?', referral: P.igAdReferral('AD-IG-1') }));
-    await drainBackground();
+    await settle(adapters);
     expect(await convo(waId)).toMatchObject({ entry_source: 'ig' });
   });
 
   it('TikTok-style message (no referral): organic, no free window', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'Hi, I saw your ad on TikTok' }));
-    await drainBackground();
+    await settle(adapters);
     expect(await convo(waId)).toMatchObject({ entry_source: 'organic', referral: null, free_window_expires_at: null });
   });
 });
@@ -187,7 +188,7 @@ describe('media messages', () => {
   ] as const)('stores %s with media info', async (kind, voice) => {
     const waId = nextCustomer();
     await postSigned(app, P.customerMedia(ids, { from: waId, name: 'X', kind, voice, caption: kind === 'image' ? 'yeh' : undefined }));
-    await drainBackground();
+    await settle(adapters);
     const [m] = await msgs(waId);
     expect(m?.type).toBe(kind);
     expect((m?.media as { id?: string }).id).toBeTruthy();
@@ -200,7 +201,7 @@ describe('owner echo (takeover from WhatsApp Business app)', () => {
   it('stores the owner message, switches to human, and the AI stays silent afterwards', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     expect(sentTo(waId)).toHaveLength(1);
 
     const echo = await postSigned(app, P.ownerEcho(ids, { to: waId, body: 'Ji main owner hoon, batayein' }));
@@ -214,7 +215,7 @@ describe('owner echo (takeover from WhatsApp Business app)', () => {
     expect(owner[0]).toMatchObject({ direction: 'out', body: 'Ji main owner hoon, batayein' });
 
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'acha theek hai' }));
-    await drainBackground();
+    await settle(adapters);
     expect(sentTo(waId)).toHaveLength(1); // still only the first reply
 
     const [change] = await q("SELECT * FROM event_log WHERE kind = 'mode_change' AND conversation_id = $1", [c?.id]);
@@ -230,7 +231,7 @@ describe('owner echo (takeover from WhatsApp Business app)', () => {
   it('an echo carrying a wamid we sent through the API is ignored (not a takeover)', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     const ourWamid = sentTo(waId)[0]?.wamid as string;
     await postSigned(app, P.ownerEcho(ids, { to: waId, body: FIXED_TEST_REPLY, wamid: ourWamid }));
     expect(await convo(waId)).toMatchObject({ mode: 'ai' });
@@ -251,7 +252,7 @@ describe('owner echo (takeover from WhatsApp Business app)', () => {
 describe('owner admin number', () => {
   it('messages from OWNER_ADMIN_NUMBER are not a customer chat and get no AI reply', async () => {
     await postSigned(app, P.customerText(ids, { from: env.OWNER_ADMIN_NUMBER, name: 'Owner', body: 'orders today' }));
-    await drainBackground();
+    await settle(adapters);
     expect(await convo(env.OWNER_ADMIN_NUMBER)).toBeUndefined();
     expect(sentTo(env.OWNER_ADMIN_NUMBER)).toHaveLength(0);
     const [ev] = await q("SELECT * FROM event_log WHERE kind = 'admin_message' ORDER BY id DESC LIMIT 1");
@@ -263,7 +264,7 @@ describe('status webhooks', () => {
   it('updates delivery status, stores pricing, and never downgrades read -> delivered', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     const wamid = sentTo(waId)[0]?.wamid as string;
     const pricing: P.PricingInput = { billable: true, pricing_model: 'PMP', category: 'service', type: 'regular' };
 
@@ -278,7 +279,7 @@ describe('status webhooks', () => {
   it('failed status wins', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     const wamid = sentTo(waId)[0]?.wamid as string;
     await postSigned(app, P.statusUpdate(ids, { wamid, status: 'delivered', recipient: waId }));
     await postSigned(app, P.statusUpdate(ids, { wamid, status: 'failed', recipient: waId }));
@@ -303,7 +304,7 @@ describe('history sync', () => {
         { customer: waId, messages: [{ fromCustomer: true, body: 'price?' }, { fromCustomer: false, body: '2500' }] },
       ]),
     );
-    await drainBackground();
+    await settle(adapters);
     const m = await msgs(waId);
     expect(m.map((r) => [r.sender, r.origin, r.body])).toEqual([
       ['customer', 'history', 'price?'],
@@ -327,7 +328,7 @@ describe('batching and reliability', () => {
     const pa = P.customerText(ids, { from: a, name: 'A', body: 'one' }) as { entry: unknown[] };
     const pb = P.customerText(ids, { from: b, name: 'B', body: 'two' }) as { entry: unknown[] };
     await postSigned(app, { object: 'whatsapp_business_account', entry: [...pa.entry, ...pb.entry] });
-    await drainBackground();
+    await settle(adapters);
     expect(sentTo(a)).toHaveLength(1);
     expect(sentTo(b)).toHaveLength(1);
   });
@@ -336,7 +337,7 @@ describe('batching and reliability', () => {
     const waId = nextCustomer();
     graph.failNext(1, 429, 'send');
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     expect(sentTo(waId)).toHaveLength(1);
     expect((await msgs(waId)).filter((m) => m.sender === 'ai')).toHaveLength(1);
   });
@@ -345,7 +346,7 @@ describe('batching and reliability', () => {
     const waId = nextCustomer();
     graph.failNext(1, 503, 'send');
     const res = await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     expect(res.status).toBe(200);
     expect((await msgs(waId)).filter((m) => m.sender === 'ai')).toHaveLength(0);
     const [ev] = await q("SELECT * FROM event_log WHERE kind = 'reply_failed' ORDER BY id DESC LIMIT 1");
@@ -355,7 +356,7 @@ describe('batching and reliability', () => {
   it('strips NUL characters instead of failing forever on Meta retries', async () => {
     const waId = nextCustomer();
     const res = await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'he\u0000llo' }));
-    await drainBackground();
+    await settle(adapters);
     expect(res.status).toBe(200);
     expect((await msgs(waId))[0]?.body).toBe('hello');
   });
@@ -370,7 +371,7 @@ describe('batching and reliability', () => {
     msg.type = 'reaction';
     msg.reaction = { message_id: 'wamid.some', emoji: '👍' };
     await postSigned(app, payload);
-    await drainBackground();
+    await settle(adapters);
     expect((await msgs(waId))[0]).toMatchObject({ type: 'reaction', body: '👍' });
     expect(sentTo(waId)).toHaveLength(0);
   });
@@ -378,7 +379,7 @@ describe('batching and reliability', () => {
   it('ignores webhooks addressed to a different business phone number', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText({ ...ids, phoneNumberId: '999999' }, { from: waId, name: 'X', body: 'hi' }));
-    await drainBackground();
+    await settle(adapters);
     expect(await convo(waId)).toBeUndefined();
   });
 

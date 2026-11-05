@@ -1,7 +1,10 @@
 /**
- * Phase 2 test gate: runs 15 scripted customer chats through the REAL pipeline
- * (signed webhook -> storage -> history -> Gemini -> validation -> fake Graph API)
- * and auto-checks every AI reply.
+ * Live test gate (Phases 2-3): runs scripted customer chats through the REAL pipeline
+ * (signed webhook -> storage -> debounced reply job -> history -> Gemini -> validation
+ * -> fake Graph API) and auto-checks every AI reply.
+ * Phase 2 chats: E1-E4, R1-R4, U1-U3, M1-M4. Phase 3 chats: B1-B3 (bursts), O1 (order in
+ * pieces), N1 ("ok" after a question vs. "thanks" after an answer).
+ * A turn written as an array is a burst: those messages are sent quickly, then ONE reply is expected.
  *
  * Uses the isolated "test" schema (wiped and recreated; your "public" data is not touched),
  * delay 0, and an in-process fake Graph API. Needs LLM_PROVIDER=free + GEMINI_API_KEY in .env.
@@ -15,7 +18,8 @@ Object.assign(process.env, {
   NODE_ENV: 'test', // human-like delay = 0
   LOG_LEVEL: 'silent',
   DB_SCHEMA: 'test',
-  LLM_PROVIDER: 'free',
+  // SAMPLE_CHATS_LLM=mock dry-runs the script itself without spending Gemini quota.
+  LLM_PROVIDER: process.env.SAMPLE_CHATS_LLM === 'mock' ? 'mock' : 'free',
   MESSAGING_PROVIDER: 'simulator',
   SIMULATOR_GRAPH_PORT: '4912',
   SIMULATOR_GRAPH_URL: 'http://127.0.0.1:4912',
@@ -25,6 +29,7 @@ const { env } = await import('../src/config/env.js');
 const { createAdapters } = await import('../src/adapters/index.js');
 const { createApp } = await import('../src/app.js');
 const { drainBackground } = await import('../src/core/background.js');
+const { processDueJobs } = await import('../src/core/replyWorker.js');
 const { pool } = await import('../src/db/pool.js');
 const { runMigrations } = await import('../src/db/migrate.js');
 const { computeSignature } = await import('../src/webhook/signature.js');
@@ -36,7 +41,8 @@ interface Chat {
   id: string;
   lang: Lang;
   topic: string;
-  turns: string[];
+  /** A string is one message; an array is a burst of quick messages answered by ONE reply. */
+  turns: (string | string[])[];
 }
 
 const CHATS: Chat[] = [
@@ -55,6 +61,12 @@ const CHATS: Chat[] = [
   { id: 'M2', lang: 'Mixed', topic: 'not in knowledge (handoff)', turns: ['Bhai ye serum original hai? Meri skin bohat sensitive hai, suit karega?'] },
   { id: 'M3', lang: 'Mixed', topic: 'Urdu script + English words', turns: ['Serum کی price کیا ہے?', 'Free delivery کب ملتی ہے?'] },
   { id: 'M4', lang: 'Mixed', topic: 'order in pieces', turns: ['Order karna hai. Name Bilal, phone 03214567890, city Islamabad', 'Address: House 7, Street 3, G-10/2. 1 aloe vera gel', 'haan theek hai, confirm'] },
+  // ---- Phase 3 (debounce, one reply per turn, no-reply, order extraction) ----
+  { id: 'B1', lang: 'English', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Hi', 'how much is the serum?', 'and do you have cash on delivery?']] },
+  { id: 'B2', lang: 'Roman Urdu', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Assalam o alaikum', 'aloe vera gel kitne ka hai', 'Karachi mein kitne din lagte hain?']] },
+  { id: 'B3', lang: 'Urdu script', topic: 'burst: 2 quick questions -> 1 reply', turns: [['ہیئر آئل کی قیمت کیا ہے؟', 'کیا ڈیلیوری فری ہے؟']] },
+  { id: 'O1', lang: 'Roman Urdu', topic: 'order details spread over turns -> merged draft', turns: ['Mujhe hair oil order karna hai', ['Naam Sana Tariq', '0333-7654321'], 'Lahore, House 21, Street 4, Johar Town. 2 bottles', 'haan sab theek hai, confirm kar dein'] },
+  { id: 'N1', lang: 'Roman Urdu', topic: 'no-reply: "thanks" after answer; "ok" after question', turns: ['Serum ki price kya hai?', 'shukriya 👍', 'Ek order karna hai serum ka', 'ok'] },
 ];
 
 // ---------- automatic checks ----------
@@ -128,7 +140,8 @@ const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID,
 await pool.query('DROP SCHEMA IF EXISTS "test" CASCADE');
 await runMigrations('test');
 const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
-const app = createApp(createAdapters());
+const adapters = createAdapters();
+const app = createApp(adapters);
 const server: Server = await new Promise((r) => {
   const s = app.listen(0, () => r(s));
 });
@@ -141,7 +154,23 @@ async function post(payload: object): Promise<void> {
     headers: { 'content-type': 'application/json', 'x-hub-signature-256': computeSignature(raw, env.META_APP_SECRET) },
     body: raw,
   });
+}
+
+const BURST_GAP_MS = 500;
+const SETTLE_ROUNDS = 20;
+/** Runs the reply worker as if the debounce window had passed (repeats: a job can be re-queued). */
+async function runReplies(): Promise<void> {
+  const later = new Date(Date.now() + 3_600_000);
+  for (let i = 0; i < SETTLE_ROUNDS; i++) {
+    await drainBackground();
+    if ((await processDueJobs(adapters, later)) === 0) break;
+  }
   await drainBackground();
+}
+
+async function orderDraft(waId: string): Promise<unknown> {
+  const { rows } = await pool.query('SELECT order_draft FROM conversations WHERE wa_id = $1', [waId]);
+  return rows[0]?.order_draft ?? null;
 }
 
 async function eventsFor(waId: string): Promise<{ kind: string; data: Record<string, unknown> }[]> {
@@ -154,7 +183,7 @@ async function eventsFor(waId: string): Promise<{ kind: string; data: Record<str
 }
 
 const totals = { replies: 0, lang: 0, short: 0, noBot: 0, oneQ: 0, json: 0, emoji: 0 };
-const out: string[] = [`# Phase 2 sample chats — model ${env.GEMINI_MODEL}, brand "${env.BRAND_NAME}"`, ''];
+const out: string[] = [`# Live sample chats — model ${env.GEMINI_MODEL}, brand "${env.BRAND_NAME}"`, ''];
 
 const only = (process.argv[2] ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
 const selected = only.length ? CHATS.filter((c) => only.includes(c.id)) : CHATS;
@@ -162,17 +191,29 @@ const selected = only.length ? CHATS.filter((c) => only.includes(c.id)) : CHATS;
 for (const chat of selected) {
   const waId = `92300777${String(CHATS.indexOf(chat) + 1).padStart(4, '0')}`;
   out.push(`## ${chat.id} · ${chat.lang} · ${chat.topic}`);
-  for (const text of chat.turns) {
+  for (const turn of chat.turns) {
+    const burst = Array.isArray(turn) ? turn : [turn];
+    const text = burst.join(' / ');
     const before = graph.outbound.length;
     const seenEvents = (await eventsFor(waId)).length;
-    await post(P.customerText(ids, { from: waId, name: 'Test Customer', body: text }));
+    for (const [i, body] of burst.entries()) {
+      if (i > 0) await sleep(BURST_GAP_MS);
+      await post(P.customerText(ids, { from: waId, name: 'Test Customer', body }));
+    }
+    await runReplies();
     const newEvents = (await eventsFor(waId)).slice(seenEvents);
+    const noReply = newEvents.find((e) => e.kind === 'no_reply_needed');
+    const orderDone = newEvents.find((e) => e.kind === 'order_complete' || e.kind === 'order_incomplete');
     const replies = graph.outbound.slice(before).filter((o) => o.kind === 'text').map((o) => o.body ?? '');
     const sent = newEvents.find((e) => e.kind === 'reply_sent');
     const failed = newEvents.find((e) => e.kind === 'llm_failed');
     const handoff = newEvents.find((e) => e.kind === 'ai_handoff');
 
-    out.push(`**Customer:** ${text}`);
+    out.push(burst.length > 1 ? `**Customer (burst of ${burst.length}):** ${burst.map((b) => `「${b}」`).join(' ')}` : `**Customer:** ${text}`);
+    if (replies.length === 0 && noReply) {
+      out.push(`**AI:** _(no reply: ${String(noReply.data.reason)} — read receipt only, no LLM call)_`, '');
+      continue;
+    }
     if (replies.length === 0) {
       const errs = failuresOf(failed).map((f) => f.error).join('; ');
       const why = failed?.data.reason === 'llm_error' ? `LLM API error: ${errs}` : `invalid JSON twice: ${errs}`;
@@ -199,8 +240,12 @@ for (const chat of selected) {
       `> action=\`${action}\`${handoff ? ` (reason: ${String(handoff.data.reason)})` : ''} · lang ${detectLang(text)}→${detectLang(reply)} ` +
         `· language mirrored ${mark(checks.lang)} · short (${sentences(reply)} sent., ${reply.length} ch) ${mark(checks.short)} ` +
         `· no bot phrases ${mark(checks.noBot)} · one question (${questions(reply)}) ${mark(checks.oneQ)} ` +
-        `· emoji rule ${mark(checks.emoji)} · valid JSON ${jsonLabel(attempts, newEvents)} · model ${modelOf(sent)}`,
+        `· emoji rule ${mark(checks.emoji)} · valid JSON ${jsonLabel(attempts, newEvents)} · model ${modelOf(sent)}` +
+        ` · reply messages ${replies.length} for ${burst.length} customer msg(s) ${mark(replies.length === 1)}`,
     );
+    const draftNow = await orderDraft(waId);
+    if (draftNow) out.push(`> order draft: \`${JSON.stringify(draftNow)}\``);
+    if (orderDone) out.push(`> **${orderDone.kind}**: \`${JSON.stringify(orderDone.data)}\``);
     out.push('');
     await sleep(PAUSE_MS);
   }

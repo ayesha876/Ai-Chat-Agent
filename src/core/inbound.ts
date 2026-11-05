@@ -3,7 +3,7 @@
  * decides whether the AI should reply.
  *
  * Idempotency: the dedupe insert and all of its side effects (referral, mode
- * change) commit in ONE transaction. If anything fails, everything rolls back
+ * change, reply job) commit in ONE transaction. If anything fails, everything rolls back
  * and Meta's retry processes the message again from scratch.
  */
 import type { Adapters } from '../adapters/index.js';
@@ -13,6 +13,7 @@ import { withTransaction } from '../db/pool.js';
 import * as conversations from '../db/repos/conversations.js';
 import { logEvent } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
+import * as replyJobs from '../db/repos/replyJobs.js';
 import type {
   CustomerMessageEvent,
   HistoryEvent,
@@ -20,22 +21,21 @@ import type {
   OwnerEchoEvent,
   StatusEvent,
 } from '../webhook/types.js';
-import { runInBackground } from './background.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
-import { replyToCustomer } from './reply.js';
 
 const HOUR_MS = 3_600_000;
 
 /** Message types that are stored but never answered (a reaction is not a question). */
 const NO_REPLY_TYPES = new Set(['reaction', 'unsupported', 'system', 'errors', 'ephemeral']);
 
-async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent): Promise<void> {
+async function handleCustomerMessage(e: CustomerMessageEvent): Promise<void> {
   // Owner's personal number = admin channel, never a customer chat and never sent to the AI.
   if (e.from === env.OWNER_ADMIN_NUMBER) {
     await logEvent('admin_message', null, { wamid: e.wamid, text: e.text, note: 'admin commands arrive in Phase 5' });
     return;
   }
 
+  const receivedAt = new Date(); // debounce runs on our clock, not Meta's (retries can arrive late)
   const result = await withTransaction(async (tx) => {
     const convo = await conversations.upsertOnCustomerMessage(e.from, e.profileName, e.timestamp, tx);
     const isNew = await messages.insertIfNew(
@@ -60,6 +60,18 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         : null;
       await conversations.setReferral(convo.id, source, e.referral, freeUntil, tx);
     }
+    // Debounce: schedule (or push back) the ONE reply for this turn, atomically with storing
+    // the message, so a crash can never store a message without a pending reply.
+    const replies = isNew && convo.mode === 'ai' && !NO_REPLY_TYPES.has(e.type);
+    if (replies) {
+      await replyJobs.schedule(
+        convo.id,
+        e.wamid,
+        receivedAt,
+        { quietSeconds: rules.debounce.quiet_seconds, maxWaitSeconds: rules.debounce.max_wait_seconds },
+        tx,
+      );
+    }
     return { convo, isNew };
   });
 
@@ -71,11 +83,8 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
   if (convo.mode !== 'ai') return; // owner is handling this chat: AI stays silent
   if (NO_REPLY_TYPES.has(e.type)) {
     await logEvent('no_reply_type', convo.id, { wamid: e.wamid, type: e.type });
-    return;
   }
-
-  // Phase 3 moves this to a DB-backed debounce job, so a crash here cannot lose the reply.
-  runInBackground(`reply:${convo.id}`, () => replyToCustomer(adapters, convo.id, e.wamid));
+  // The reply worker (core/replyWorker.ts) sends the reply once the customer goes quiet.
 }
 
 async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
@@ -152,7 +161,7 @@ async function handleHistory(e: HistoryEvent): Promise<void> {
 export async function handleEvent(adapters: Adapters, e: InboundEvent): Promise<void> {
   switch (e.kind) {
     case 'customer_message':
-      return handleCustomerMessage(adapters, e);
+      return handleCustomerMessage(e);
     case 'owner_echo':
       return handleOwnerEcho(e);
     case 'status':

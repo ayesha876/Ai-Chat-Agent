@@ -109,6 +109,10 @@ export class GraphMessagingProvider implements MessagingProvider {
     );
   }
 
+  async markRead(wamid: string): Promise<void> {
+    await this.post({ messaging_product: 'whatsapp', status: 'read', message_id: wamid }, true);
+  }
+
   private async sendMessage(payload: object): Promise<SendResult> {
     const res = (await this.post(payload, false)) as { messages?: { id?: string }[] };
     const wamid = res.messages?.[0]?.id;

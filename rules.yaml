@@ -1,5 +1,5 @@
 # Business rules. Edit freely; the server reads this file at startup.
-# Phase 1 uses "entry_points"; Phase 2 adds "agent". Later phases add debounce,
+# Phase 1: "entry_points". Phase 2: "agent". Phase 3: "debounce", "no_reply", "order". Later phases add
 # handoff rules, auto-return timer, cost settings, etc.
 
 entry_points:
@@ -19,3 +19,72 @@ agent:
     min_seconds: 2
     seconds_per_char: 0.04
     max_seconds: 8
+
+debounce:
+  # Customers often send several short messages in a row. The AI waits until the
+  # customer has been quiet this long, then sends ONE reply covering all of them.
+  quiet_seconds: 4
+  # ...but never waits longer than this after the first message of the burst.
+  max_wait_seconds: 15
+
+no_reply:
+  # A turn made ONLY of these (or of emoji / stickers) gets no reply, e.g. "ok" or
+  # "thanks" after the AI answered. Matching ignores case, punctuation and emoji.
+  # Exceptions (always reply): our last message asked a question ("ok" = yes), an order is
+  # being collected, the text contains "?", or the emoji are not friendly ones (e.g. 😡 👎).
+  phrases:
+    - ok
+    - okay
+    - okk
+    - k
+    - thanks
+    - thank you
+    - thanks a lot
+    - thx
+    - ty
+    - shukriya
+    - shukria
+    - jazakallah
+    - jazak allah
+    - theek hai
+    - thik hai
+    - acha
+    - achha
+    - accha
+    - ji
+    - great
+    - nice
+    - شکریہ
+    - ٹھیک ہے
+    - اچھا
+    - جزاک اللہ
+    - اوکے
+    - جی
+
+order:
+  # Fields an order needs before it counts as complete.
+  required_fields: [name, phone, city, address, quantity]
+  # An unfinished order untouched this long is dropped (the customer starts fresh).
+  draft_expiry_hours: 72
+  # Cities recognised directly from the customer's text (in addition to what the AI extracts).
+  cities:
+    - Karachi
+    - Lahore
+    - Islamabad
+    - Rawalpindi
+    - Faisalabad
+    - Multan
+    - Peshawar
+    - Quetta
+    - Hyderabad
+    - Sialkot
+    - Gujranwala
+    - Sargodha
+    - Bahawalpur
+    - Sukkur
+    - Abbottabad
+    - Mardan
+    - Sahiwal
+    - Okara
+    - Wah Cantt
+    - Rahim Yar Khan

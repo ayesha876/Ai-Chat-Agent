@@ -86,6 +86,10 @@ function onOutbound(rec: OutboundRecord): void {
     console.log(c.info('  (bot marked message as read + typing...)'));
     return;
   }
+  if (rec.kind === 'read') {
+    console.log(c.info('  (bot marked message as read, no reply needed)'));
+    return;
+  }
   console.log(c.bot(`\n  BOT -> ${rec.to}: ${rec.body ?? JSON.stringify(rec.payload)}`));
   void playStatuses(rec);
 }

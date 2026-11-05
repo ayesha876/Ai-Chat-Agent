@@ -1,7 +1,8 @@
 # WhatsApp Sales Agent
 
 WhatsApp sales assistant on the Meta Cloud API (coexistence mode) with invisible owner takeover.
-Built in phases; each phase ends with a test gate. **Current: Phase 2** (real AI replies with Gemini). Phase 1: webhooks, simulator, storage, takeover via echo.
+Built in phases; each phase ends with a test gate. **Current: Phase 3** (debounce, one reply per turn, no-reply detection, order extraction).
+Phase 1: webhooks, storage, takeover (approved). Phase 2: Gemini replies (provisionally approved; live tests pending — see `PENDING_TESTS.md`).
 
 ## Setup (Windows, Node 22+)
 
@@ -21,7 +22,7 @@ Built in phases; each phase ends with a test gate. **Current: Phase 2** (real AI
 | Coverage | `npm run test:coverage` |
 | Type check | `npm run typecheck` |
 | DB connection check | `npx tsx scripts/db-check.ts` |
-| Phase 2 sample chats (real Gemini, `test` schema) | `npx tsx scripts/sample-chats.ts` |
+| Live sample chats (real Gemini, `test` schema) | `npx tsx scripts/sample-chats.ts [IDs]` — see `PENDING_TESTS.md` |
 
 ## Adapter switches (`.env`)
 
@@ -42,6 +43,14 @@ Built in phases; each phase ends with a test gate. **Current: Phase 2** (real AI
 - `action: handoff` → the holding reply is sent, then the chat switches to the owner. `order_complete` → logged (Phase 6 writes it to the sheet).
 - **History:** last `agent.history_messages` (20) messages: customer, AI and owner.
 - **Typing:** read receipt + typing indicator first, then a human-like pause (`agent.reply_delay` in `rules.yaml`; 0 when `NODE_ENV=test`).
+
+## Conversation flow (Phase 3)
+
+- **Debounce:** each customer message schedules (or pushes back) one reply job in the `reply_jobs` table, in the same transaction that stores the message. The reply waits until the customer is quiet for `debounce.quiet_seconds` (4s), but never longer than `debounce.max_wait_seconds` (15s) after the first message. A worker in the server polls every second. Jobs survive restarts.
+- **One reply per turn:** a burst gets one reply that sees every message. If the customer writes again while a reply is being generated, that reply is dropped (`reply_superseded`) and one new reply covers everything. A claim token stops a slow worker from sending after its lease expired.
+- **No reply needed:** a turn made only of closers from `no_reply.phrases` ("ok", "thanks", "شکریہ"…), friendly emoji or a sticker gets a read receipt only, with no LLM call. Always replied to: when our last message contained a question, when an order is being collected, when the text has "?", or for unfriendly emoji.
+- **Orders:** fields are collected across turns into `conversations.order_draft`. The AI's `order` fields win. Phone, city and quantity typed by the customer fill gaps. The phone is normalized to `92XXXXXXXXXX`, falling back to the WhatsApp number. On `order_complete` the required fields (`order.required_fields`) are checked: complete → `order_complete` event, draft cleared; missing → `order_incomplete` + owner alert. Drafts expire after `order.draft_expiry_hours` (72h).
+- After pulling Phase 3, run `npm run migrate` once (adds migration 002).
 
 ## Real round trip on the Meta test number (meta_test)
 

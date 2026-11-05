@@ -1,9 +1,11 @@
 /** Shared setup for integration tests: real Postgres ("test" schema) + in-process fake Graph API. */
 import request from 'supertest';
 import type { Express } from 'express';
-import { createAdapters } from '../../src/adapters/index.js';
+import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import { createApp } from '../../src/app.js';
 import { env } from '../../src/config/env.js';
+import { drainBackground } from '../../src/core/background.js';
+import { processDueJobs } from '../../src/core/replyWorker.js';
 import { pool } from '../../src/db/pool.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import { computeSignature } from '../../src/webhook/signature.js';
@@ -29,12 +31,29 @@ export async function resetDb(): Promise<void> {
   await runMigrations('test');
 }
 
-export async function setup(): Promise<{ app: Express; graph: FakeGraph }> {
+export async function setup(): Promise<{ app: Express; graph: FakeGraph; adapters: Adapters }> {
   requireDb();
   await resetDb();
   const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
-  const app = createApp(createAdapters());
-  return { app, graph };
+  const adapters = createAdapters();
+  const app = createApp(adapters);
+  return { app, graph, adapters };
+}
+
+const SETTLE_ROUNDS = 20;
+const HOUR_MS = 3_600_000;
+
+/**
+ * Runs everything that is pending as if the debounce window had passed: background work,
+ * then every due reply job (repeatedly, since a job can be re-queued by a newer message).
+ */
+export async function settle(adapters: Adapters): Promise<void> {
+  const later = new Date(Date.now() + HOUR_MS);
+  for (let i = 0; i < SETTLE_ROUNDS; i++) {
+    await drainBackground();
+    if ((await processDueJobs(adapters, later)) === 0) break;
+  }
+  await drainBackground();
 }
 
 export function postSigned(app: Express, payload: unknown, signature?: string) {

@@ -22,7 +22,12 @@ export type EventKind =
   | 'llm_retry'
   | 'llm_failed'
   | 'ai_handoff'
-  | 'order_complete';
+  | 'order_complete'
+  | 'order_draft_updated'
+  | 'order_incomplete'
+  | 'no_reply_needed'
+  | 'reply_superseded'
+  | 'reply_job_failed';
 
 export async function logEvent(
   kind: EventKind,

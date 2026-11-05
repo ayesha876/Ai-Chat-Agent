@@ -136,6 +136,30 @@ export async function handOffIfAi(id: number, reason: string, db: Db = pool): Pr
   return rowCount === 1;
 }
 
+/**
+ * The order being collected in this chat, or null. A draft untouched for `maxAgeHours`
+ * is treated as abandoned, so a customer returning weeks later starts a fresh order.
+ */
+export async function getOrderDraft(id: number, maxAgeHours: number, db: Db = pool): Promise<Record<string, unknown> | null> {
+  const { rows } = await db.query<{ order_draft: Record<string, unknown> | null }>(
+    `SELECT order_draft FROM conversations
+      WHERE id = $1 AND order_draft_updated_at > now() - make_interval(hours => $2)`,
+    [id, maxAgeHours],
+  );
+  return rows[0]?.order_draft ?? null;
+}
+
+/** Saves (or clears, with null) the order being collected in this chat. */
+export async function setOrderDraft(id: number, draft: object | null, db: Db = pool): Promise<void> {
+  await db.query(
+    `UPDATE conversations
+        SET order_draft = $2, order_draft_updated_at = CASE WHEN $2::jsonb IS NULL THEN NULL ELSE now() END,
+            updated_at = now()
+      WHERE id = $1`,
+    [id, draft === null ? null : JSON.stringify(draft)],
+  );
+}
+
 export async function touchOwnerMessage(id: number, at: Date, db: Db = pool): Promise<void> {
   await db.query(
     `UPDATE conversations

@@ -22,6 +22,20 @@ const rulesSchema = z.object({
       })
       .refine((d) => d.max_seconds >= d.min_seconds, 'max_seconds must be >= min_seconds'),
   }),
+  debounce: z
+    .object({
+      quiet_seconds: z.number().min(0).max(60),
+      max_wait_seconds: z.number().min(0).max(120),
+    })
+    .refine((d) => d.max_wait_seconds >= d.quiet_seconds, 'max_wait_seconds must be >= quiet_seconds'),
+  no_reply: z.object({
+    phrases: z.array(z.string().trim().min(1)).max(500),
+  }),
+  order: z.object({
+    required_fields: z.array(z.enum(['name', 'phone', 'city', 'address', 'quantity', 'product'])).min(1),
+    draft_expiry_hours: z.number().positive().max(24 * 30),
+    cities: z.array(z.string().trim().min(2)).max(500),
+  }),
 });
 
 export type Rules = z.infer<typeof rulesSchema>;

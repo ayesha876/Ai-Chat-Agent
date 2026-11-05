@@ -8,4 +8,6 @@ export interface MessagingProvider {
   sendTemplate(to: string, name: string, languageCode: string, bodyParams: string[]): Promise<SendResult>;
   /** Marks the customer's message as read and shows the typing indicator (one free call). */
   markReadWithTyping(wamid: string): Promise<void>;
+  /** Marks the customer's message as read, without typing (used when no reply is needed). */
+  markRead(wamid: string): Promise<void>;
 }

@@ -4,14 +4,14 @@
  */
 import type { Express } from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createAdapters } from '../../src/adapters/index.js';
+import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import type { Completion, CompletionInput, LLMProvider } from '../../src/adapters/llm/types.js';
 import { createApp } from '../../src/app.js';
 import { drainBackground } from '../../src/core/background.js';
 import { pool } from '../../src/db/pool.js';
 import type { FakeGraph } from '../../simulator/fakeGraph.js';
 import * as P from '../../simulator/payloads.js';
-import { ids, postSigned, q, setup } from './helpers.js';
+import { ids, postSigned, q, settle, setup } from './helpers.js';
 
 const usage = { inputTokens: 10, outputTokens: 5, cachedTokens: 0, thinkingTokens: 0, model: 'scripted' };
 
@@ -26,6 +26,7 @@ const llm = {
 } satisfies LLMProvider & Record<string, unknown>;
 
 let app: Express;
+let adapters: Adapters;
 let graph: FakeGraph;
 let n = 0;
 const nextCustomer = () => `9230020000${String(++n).padStart(2, '0')}`;
@@ -41,12 +42,13 @@ const events = (waId: string, kind: string) =>
 
 async function customerSays(waId: string, body: string): Promise<void> {
   await postSigned(app, P.customerText(ids, { from: waId, name: 'Sana', body }));
-  await drainBackground();
+  await settle(adapters);
 }
 
 beforeAll(async () => {
   ({ graph } = await setup());
-  app = createApp({ ...createAdapters(), llm });
+  adapters = { ...createAdapters(), llm };
+  app = createApp(adapters);
 });
 afterAll(async () => {
   await drainBackground();
@@ -205,7 +207,10 @@ describe('actions', () => {
     llm.queue.push(JSON.stringify({ reply: 'Order confirm ho gaya!', action: 'order_complete', order }));
     await customerSays(waId, 'haan confirm');
     expect(texts(waId)).toEqual(['Order confirm ho gaya!']);
-    expect((await events(waId, 'order_complete'))[0]?.data).toEqual({ order });
+    // Phase 3: the order is normalized (phone in 92XXXXXXXXXX form, source recorded).
+    expect((await events(waId, 'order_complete'))[0]?.data).toEqual({
+      order: { ...order, phone: '923001234567', phone_source: 'customer' },
+    });
     expect(await mode(waId)).toBe('ai');
   });
 });

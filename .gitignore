@@ -5,3 +5,4 @@ coverage/
 !.env.example
 data/*.csv
 *.log
+pending-results.md
