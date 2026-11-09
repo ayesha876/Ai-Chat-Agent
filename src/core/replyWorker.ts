@@ -7,17 +7,23 @@
  *  - If the customer writes again while the reply is being generated, that reply is
  *    dropped (superseded) and the job runs again for the whole, longer turn.
  *  - Unexpected errors retry with a delay; after MAX_ATTEMPTS the chat goes to the owner.
+ *  - Every minute, owner chats that went quiet are given back to the AI (core/mode.ts).
+ *  - While the owner has paused the AI ("pause"), no job is claimed; they run after "resume".
  */
 import type { Adapters } from '../adapters/index.js';
 import * as conversations from '../db/repos/conversations.js';
 import { logEvent } from '../db/repos/eventLog.js';
 import * as replyJobs from '../db/repos/replyJobs.js';
 import type { ReplyJob } from '../db/repos/replyJobs.js';
+import { isAiPaused } from '../db/repos/settings.js';
 import { logger } from '../logger.js';
 import { runInBackground } from './background.js';
+import { handOff, runAutoReturn } from './mode.js';
 import { replyToCustomer } from './reply.js';
 
 export const POLL_INTERVAL_MS = 1000;
+/** How often quiet owner chats are checked for auto-return to the AI. */
+export const AUTO_RETURN_EVERY_MS = 60_000;
 /** Longer than the slowest possible reply (LLM retries + human-like pause). */
 export const LEASE_SECONDS = 300;
 export const MAX_ATTEMPTS = 3;
@@ -33,14 +39,10 @@ export async function onJobError(adapters: Adapters, job: ReplyJob, err: unknown
   if (attempts < MAX_ATTEMPTS) return;
 
   // Give up: hand the chat to the owner rather than leave the customer without an answer.
+  // Hand off FIRST (never throws, alerts the owner), then drop the job.
+  const convo = await conversations.findById(job.conversationId);
+  if (convo) await handOff(adapters, convo, 'ai_job_failed', `AI could not reply: ${error}`, '');
   await replyJobs.remove(job.conversationId);
-  if (await conversations.handOffIfAi(job.conversationId, 'ai_job_failed')) {
-    await logEvent('mode_change', job.conversationId, { from: 'ai', to: 'human', reason: 'ai_job_failed', detail: error });
-    const convo = await conversations.findById(job.conversationId);
-    await adapters.alerts.sendText(
-      `AI could not reply to ${convo?.customerName ?? convo?.waId ?? job.conversationId} (${convo?.waId ?? '?'}). Please reply yourself.`,
-    );
-  }
 }
 
 export async function processJob(adapters: Adapters, job: ReplyJob): Promise<void> {
@@ -51,6 +53,11 @@ export async function processJob(adapters: Adapters, job: ReplyJob): Promise<voi
     const outcome = await replyToCustomer(adapters, job.conversationId, job.lastWamid, {
       isCurrent: () => replyJobs.isCurrent(job.conversationId, generation, token),
     });
+    if (outcome === 'paused') {
+      // Owner paused the AI mid-turn: keep the job, it is answered after "resume".
+      await replyJobs.release(job.conversationId, token);
+      return;
+    }
     // Superseded or not, complete() keeps the row if a newer message arrived, so it runs again.
     await replyJobs.complete(job.conversationId, generation, token);
     logger.debug({ conversationId: job.conversationId, generation, outcome }, 'reply job done');
@@ -66,6 +73,8 @@ export async function processJob(adapters: Adapters, job: ReplyJob): Promise<voi
  * chats run in parallel). Returns how many were started. Tests pass `now` explicitly.
  */
 export async function processDueJobs(adapters: Adapters, now: Date = new Date()): Promise<number> {
+  // "pause": jobs stay queued (customer messages are still stored) until "resume".
+  if (await isAiPaused()) return 0;
   const jobs = await replyJobs.claimDue(now, LEASE_SECONDS, CLAIM_BATCH);
   for (const job of jobs) {
     runInBackground(`reply:${job.conversationId}`, () => processJob(adapters, job));
@@ -94,5 +103,13 @@ export function startReplyWorker(adapters: Adapters, intervalMs = POLL_INTERVAL_
       });
   }, intervalMs);
   timer.unref();
-  return () => clearInterval(timer);
+  // Owner chats that went quiet return to the AI (core/mode.ts); queued replies then run above.
+  const sweeper = setInterval(() => {
+    runAutoReturn().catch((err: unknown) => logger.error({ err }, 'auto-return sweep failed'));
+  }, AUTO_RETURN_EVERY_MS);
+  sweeper.unref();
+  return () => {
+    clearInterval(timer);
+    clearInterval(sweeper);
+  };
 }

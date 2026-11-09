@@ -8,6 +8,7 @@ import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import type { Completion, CompletionInput, LLMProvider } from '../../src/adapters/llm/types.js';
 import { createApp } from '../../src/app.js';
 import { drainBackground } from '../../src/core/background.js';
+import { systemPrompt } from '../../src/core/prompt.js';
 import { pool } from '../../src/db/pool.js';
 import type { FakeGraph } from '../../simulator/fakeGraph.js';
 import * as P from '../../simulator/payloads.js';
@@ -75,7 +76,8 @@ describe('prompt and history', () => {
 
     const last = llm.inputs.at(-1) as CompletionInput;
     expect(last.systemPrompt).toContain('sales assistant for Test Store.');
-    expect(last.systemPrompt).toContain('Herbal Hair Oil 200ml');
+    // The full built prompt (whatever catalog knowledge/products.md holds) reaches the LLM.
+    expect(last.systemPrompt).toBe(systemPrompt());
     expect(last.history.map((t) => [t.sender, t.text])).toEqual([
       ['customer', 'Hair oil ki price?'],
       ['ai', 'Ji, bataiye.'],
@@ -193,12 +195,12 @@ describe('send failures and handoff safety', () => {
 describe('actions', () => {
   it('handoff: sends the holding reply, then switches to the owner', async () => {
     const waId = nextCustomer();
-    llm.queue.push('{"reply":"ek minute, check kar ke batata hoon","action":"handoff","handoff_reason":"refund"}');
-    await customerSays(waId, 'mujhe refund chahiye');
+    llm.queue.push('{"reply":"ek minute, check kar ke batata hoon","action":"handoff","handoff_reason":"parcel not delivered"}');
+    await customerSays(waId, 'mera parcel 10 din se nahi aaya');
     expect(texts(waId)).toEqual(['ek minute, check kar ke batata hoon']);
     expect(await mode(waId)).toBe('human');
-    expect((await events(waId, 'ai_handoff'))[0]?.data).toMatchObject({ reason: 'refund' });
-    expect((await events(waId, 'mode_change'))[0]?.data).toMatchObject({ reason: 'ai_handoff', detail: 'refund' });
+    expect((await events(waId, 'ai_handoff'))[0]?.data).toMatchObject({ reason: 'parcel not delivered' });
+    expect((await events(waId, 'mode_change'))[0]?.data).toMatchObject({ reason: 'ai_handoff', detail: 'parcel not delivered' });
   });
 
   it('order_complete: sends the confirmation, logs the order, stays with the AI', async () => {

@@ -1,0 +1,72 @@
+/**
+ * Parses an owner admin message into a command (pure, unit-tested). The command list is
+ * fixed by the owner (README "Owner admin commands"): do not add commands without asking.
+ *   ai <number> | take <number> | status <number> | waiting | orders today | pause | resume | help
+ * Case insensitive; extra spaces are ignored; numbers in any format (0300..., 92300..., +92 300-...).
+ */
+import { normalizePhone } from './orderExtraction.js';
+
+export type NumberCommand = 'ai' | 'take' | 'status';
+export type PlainCommand = 'waiting' | 'orders_today' | 'pause' | 'resume' | 'help';
+
+export type AdminCommand =
+  | { kind: NumberCommand; number: string }
+  | { kind: PlainCommand }
+  /** A number command whose number is missing or unreadable. */
+  | { kind: 'bad_number'; command: NumberCommand }
+  | { kind: 'unknown' };
+
+const NUMBER_COMMANDS: readonly NumberCommand[] = ['ai', 'take', 'status'];
+const PLAIN_COMMANDS: Readonly<Record<string, PlainCommand>> = {
+  waiting: 'waiting',
+  'orders today': 'orders_today',
+  pause: 'pause',
+  resume: 'resume',
+  help: 'help',
+};
+
+/** International numbers (non-Pakistani) must already include the country code. */
+const INTERNATIONAL_RE = /^[1-9]\d{9,14}$/;
+/** Only digits and the usual separators may appear in a number argument. */
+const NUMBER_ARG_RE = /^\+?[\d\s\-().]+$/;
+
+/**
+ * Phone number argument -> digits with country code (as stored in conversations.wa_id).
+ * Pakistani mobiles in any local/international form -> 923XXXXXXXXX. Undefined if unreadable.
+ */
+export function parseNumberArg(raw: string): string | undefined {
+  const arg = raw.trim();
+  if (!NUMBER_ARG_RE.test(arg)) return undefined;
+  const digits = arg.replace(/\D/g, '');
+  const pk = normalizePhone(digits);
+  if (pk) return pk;
+  const intl = digits.startsWith('00') ? digits.slice(2) : digits;
+  return INTERNATIONAL_RE.test(intl) ? intl : undefined;
+}
+
+export function parseAdminCommand(text: string): AdminCommand {
+  const normalized = text.trim().replace(/\s+/g, ' ').toLowerCase();
+  const plain = PLAIN_COMMANDS[normalized];
+  if (plain) return { kind: plain };
+
+  const [word = '', ...rest] = normalized.split(' ');
+  const command = NUMBER_COMMANDS.find((c) => c === word);
+  if (!command) return { kind: 'unknown' };
+  const number = parseNumberArg(rest.join(' '));
+  return number ? { kind: command, number } : { kind: 'bad_number', command };
+}
+
+/** The command list sent for "help" (exactly the approved commands). */
+export const HELP_TEXT = [
+  'Commands:',
+  'ai <number> - chat AI ko wapis',
+  'take <number> - chat aap ke paas',
+  'status <number> - mode, order, last 3 messages',
+  'waiting - aap ke paas wale chats',
+  'orders today - aaj ke orders',
+  'pause - AI sab chats mein band',
+  'resume - AI dobara on',
+  'help - yeh list',
+].join('\n');
+
+export const UNKNOWN_REPLY = 'Command samajh nahi aayi. help likhein.';

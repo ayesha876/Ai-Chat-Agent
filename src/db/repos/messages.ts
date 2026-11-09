@@ -80,6 +80,23 @@ export async function recentForConversation(
 }
 
 /**
+ * Newest live customer message that came after our last live AI/owner message, i.e. one
+ * nobody answered yet. Ordered by insert id (arrival order), so equal-second timestamps
+ * cannot mislead it; history-sync rows are ignored.
+ */
+export async function lastUnansweredCustomerWamid(conversationId: number, db: Db = pool): Promise<string | null> {
+  const { rows } = await db.query<{ wamid: string }>(
+    `SELECT wamid FROM messages
+      WHERE conversation_id = $1 AND sender = 'customer' AND origin = 'live'
+        AND id > COALESCE((SELECT max(id) FROM messages
+                            WHERE conversation_id = $1 AND sender <> 'customer' AND origin = 'live'), 0)
+      ORDER BY id DESC LIMIT 1`,
+    [conversationId],
+  );
+  return rows[0]?.wamid ?? null;
+}
+
+/**
  * Status ordering so a late "delivered" never overwrites "read".
  * "failed" always wins; pricing is kept from whichever status carried it.
  */

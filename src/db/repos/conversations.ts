@@ -108,12 +108,19 @@ export async function setReferral(
   );
 }
 
-/** Sets the mode and returns the previous mode (null if the conversation does not exist). */
+/**
+ * Sets the mode and returns the previous mode (null if the conversation does not exist).
+ * If the chat is already in that mode, the original reason and change time are kept, so an
+ * owner replying in a refund chat does not turn "rule:refund" into a plain owner takeover.
+ */
 export async function setMode(id: number, mode: Mode, reason: string, db: Db = pool): Promise<Mode | null> {
   const { rows } = await db.query<{ old_mode: Mode }>(
     `WITH old AS (SELECT id, mode AS old_mode FROM conversations WHERE id = $1 FOR UPDATE)
      UPDATE conversations c
-        SET mode = $2, mode_reason = $3, mode_changed_at = now(), updated_at = now()
+        SET mode = $2,
+            mode_reason = CASE WHEN old.old_mode = $2 THEN c.mode_reason ELSE $3 END,
+            mode_changed_at = CASE WHEN old.old_mode = $2 THEN c.mode_changed_at ELSE now() END,
+            updated_at = now()
        FROM old
       WHERE c.id = old.id
      RETURNING old.old_mode`,
@@ -140,6 +147,65 @@ export async function handOffIfAi(id: number, reason: string, db: Db = pool): Pr
  * The order being collected in this chat, or null. A draft untouched for `maxAgeHours`
  * is treated as abandoned, so a customer returning weeks later starts a fresh order.
  */
+export interface AutoReturnPolicy {
+  quietMinutes: number;
+  /** Also return chats the AI handed off where the owner never replied. */
+  includeUnansweredHandoffs: boolean;
+}
+
+/**
+ * Handoffs caused by a technical failure (Gemini down, send failed, ...): nothing about the
+ * customer needs a person, so they return to the AI like an owner takeover does.
+ */
+export const TECHNICAL_HANDOFF_REASONS = ['ai_invalid_output', 'ai_llm_error', 'ai_send_failed', 'ai_job_failed'];
+
+/**
+ * Who may return to the AI once the owner has been quiet `quietMinutes`
+ * (quiet = since max(mode change, owner's last message)):
+ *  - owner takeovers (owner_echo) and technical handoffs: always
+ *  - rule:* and ai_handoff (refund, complaint, asked for a person, ...): only with the flag
+ *  - owner_command ("take <number>"): never; only "ai <number>" gives it back
+ */
+const AUTO_RETURN_WHERE = `
+  mode = 'human' AND mode_changed_at IS NOT NULL
+  AND mode_reason IS DISTINCT FROM 'owner_command'
+  AND GREATEST(mode_changed_at, COALESCE(last_owner_msg_at, mode_changed_at))
+      < $1::timestamptz - make_interval(mins => $2)
+  AND (mode_reason = 'owner_echo' OR mode_reason = ANY($3::text[]) OR $4::boolean)`;
+
+const autoReturnParams = (now: Date, p: AutoReturnPolicy) => [
+  now,
+  p.quietMinutes,
+  TECHNICAL_HANDOFF_REASONS,
+  p.includeUnansweredHandoffs,
+];
+
+/** Chats currently eligible for auto-return (candidates; each is re-checked when switched). */
+export async function findAutoReturnDue(now: Date, p: AutoReturnPolicy, limit = 100, db: Db = pool): Promise<number[]> {
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM conversations WHERE ${AUTO_RETURN_WHERE} ORDER BY mode_changed_at LIMIT $5`,
+    [...autoReturnParams(now, p), limit],
+  );
+  return rows.map((r) => Number(r.id));
+}
+
+/**
+ * Switches one chat back to the AI if it is STILL eligible (re-checked in the same UPDATE, so an
+ * owner message that just arrived keeps it human). Returns the previous reason, or null if not switched.
+ */
+export async function returnToAiIfQuiet(id: number, now: Date, p: AutoReturnPolicy, db: Db = pool): Promise<string | null> {
+  const { rows } = await db.query<{ previous_reason: string | null }>(
+    `WITH old AS (SELECT id, mode_reason FROM conversations WHERE id = $5 AND ${AUTO_RETURN_WHERE} FOR UPDATE)
+     UPDATE conversations c
+        SET mode = 'ai', mode_reason = 'auto_return', mode_changed_at = $1, updated_at = now()
+       FROM old
+      WHERE c.id = old.id
+      RETURNING old.mode_reason AS previous_reason`,
+    [...autoReturnParams(now, p), id],
+  );
+  return rows.length ? (rows[0]?.previous_reason ?? 'unknown') : null;
+}
+
 export async function getOrderDraft(id: number, maxAgeHours: number, db: Db = pool): Promise<Record<string, unknown> | null> {
   const { rows } = await db.query<{ order_draft: Record<string, unknown> | null }>(
     `SELECT order_draft FROM conversations
@@ -167,4 +233,64 @@ export async function touchOwnerMessage(id: number, at: Date, db: Db = pool): Pr
       WHERE id = $1`,
     [id, at],
   );
+}
+
+/** mode_reason for switches made by an owner admin command ("ai <number>" / "take <number>"). */
+export const OWNER_COMMAND_REASON = 'owner_command';
+
+/**
+ * Owner command: sets the mode AND the reason (unlike setMode, which keeps an existing reason),
+ * so "take" pins a chat to the owner even if it was already human. Returns the previous
+ * mode and reason, or null if the conversation does not exist.
+ */
+export async function forceMode(
+  id: number,
+  mode: Mode,
+  reason: string,
+  db: Db = pool,
+): Promise<{ mode: Mode; reason: string | null } | null> {
+  const { rows } = await db.query<{ old_mode: Mode; old_reason: string | null }>(
+    `WITH old AS (SELECT id, mode AS old_mode, mode_reason AS old_reason FROM conversations WHERE id = $1 FOR UPDATE)
+     UPDATE conversations c
+        SET mode = $2, mode_reason = $3, mode_changed_at = now(), updated_at = now()
+       FROM old
+      WHERE c.id = old.id
+     RETURNING old.old_mode, old.old_reason`,
+    [id, mode, reason],
+  );
+  const r = rows[0];
+  return r ? { mode: r.old_mode, reason: r.old_reason } : null;
+}
+
+export interface OwnerChat {
+  waId: string;
+  customerName: string | null;
+  modeReason: string | null;
+  modeChangedAt: Date | null;
+}
+
+/** Chats the owner is handling (mode human), oldest switch first, plus the total count. */
+export async function listOwnerChats(limit: number, db: Db = pool): Promise<{ total: number; chats: OwnerChat[] }> {
+  const { rows } = await db.query<{
+    wa_id: string;
+    customer_name: string | null;
+    mode_reason: string | null;
+    mode_changed_at: Date | null;
+    total: string;
+  }>(
+    `SELECT wa_id, customer_name, mode_reason, mode_changed_at, count(*) OVER () AS total
+       FROM conversations WHERE mode = 'human'
+      ORDER BY mode_changed_at ASC NULLS FIRST, id ASC
+      LIMIT $1`,
+    [limit],
+  );
+  return {
+    total: rows[0] ? Number(rows[0].total) : 0,
+    chats: rows.map((r) => ({
+      waId: r.wa_id,
+      customerName: r.customer_name,
+      modeReason: r.mode_reason,
+      modeChangedAt: r.mode_changed_at,
+    })),
+  };
 }

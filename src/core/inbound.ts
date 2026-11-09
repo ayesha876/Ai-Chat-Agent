@@ -21,19 +21,18 @@ import type {
   OwnerEchoEvent,
   StatusEvent,
 } from '../webhook/types.js';
+import { handleAdminMessage } from './admin.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
+import { isInFlight } from './inflight.js';
 
 const HOUR_MS = 3_600_000;
 
 /** Message types that are stored but never answered (a reaction is not a question). */
 const NO_REPLY_TYPES = new Set(['reaction', 'unsupported', 'system', 'errors', 'ephemeral']);
 
-async function handleCustomerMessage(e: CustomerMessageEvent): Promise<void> {
-  // Owner's personal number = admin channel, never a customer chat and never sent to the AI.
-  if (e.from === env.OWNER_ADMIN_NUMBER) {
-    await logEvent('admin_message', null, { wamid: e.wamid, text: e.text, note: 'admin commands arrive in Phase 5' });
-    return;
-  }
+async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent): Promise<void> {
+  // Owner's personal number = admin channel (commands), never a customer chat and never sent to the AI.
+  if (e.from === env.OWNER_ADMIN_NUMBER) return handleAdminMessage(adapters, e);
 
   const receivedAt = new Date(); // debounce runs on our clock, not Meta's (retries can arrive late)
   const result = await withTransaction(async (tx) => {
@@ -92,6 +91,12 @@ async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
     await logEvent('owner_echo_ignored', null, { wamid: e.wamid, reason: 'admin_chat' });
     return;
   }
+  // Race guard: the echo of an AI message that is still being sent (wamid not stored yet)
+  // is ours, not the owner typing. Its wamid is stored by the sender right after.
+  if (isInFlight(e.to, e.text)) {
+    await logEvent('owner_echo_ignored', null, { wamid: e.wamid, reason: 'ai_send_in_flight' });
+    return;
+  }
 
   const handled = await withTransaction(async (tx) => {
     const convo = await conversations.ensure(e.to, tx);
@@ -117,6 +122,12 @@ async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
     const previous = await conversations.setMode(convo.id, 'human', 'owner_echo', tx);
     if (previous !== 'human') {
       await logEvent('mode_change', convo.id, { from: previous, to: 'human', reason: 'owner_echo', wamid: e.wamid }, tx);
+    }
+    // The owner is answering: cancel the AI reply waiting in the debounce window (same transaction).
+    const pending = await replyJobs.find(convo.id, tx, true);
+    if (pending) {
+      await replyJobs.remove(convo.id, tx);
+      await logEvent('reply_cancelled', convo.id, { reason: 'owner_echo', wamid: e.wamid, generation: pending.generation }, tx);
     }
     return true;
   });
@@ -161,7 +172,7 @@ async function handleHistory(e: HistoryEvent): Promise<void> {
 export async function handleEvent(adapters: Adapters, e: InboundEvent): Promise<void> {
   switch (e.kind) {
     case 'customer_message':
-      return handleCustomerMessage(e);
+      return handleCustomerMessage(adapters, e);
     case 'owner_echo':
       return handleOwnerEcho(e);
     case 'status':

@@ -30,6 +30,8 @@ const envSchema = z
     /** Gemini 3 thinking level. "low" keeps replies fast; empty = model default. */
     GEMINI_THINKING_LEVEL: z.enum(['', 'low', 'medium', 'high']).default('low'),
     SHEETS_PROVIDER: z.enum(['csv', 'google_sheets']).default('csv'),
+    /** Order sheet file when SHEETS_PROVIDER=csv (git-ignored under data/). */
+    ORDERS_CSV_PATH: z.string().trim().min(1).default('data/orders.csv'),
     ALERT_PROVIDER: z.enum(['console', 'telegram', 'whatsapp']).default('console'),
 
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),

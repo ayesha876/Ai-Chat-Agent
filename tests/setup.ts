@@ -2,6 +2,8 @@
  * Test environment. Loads .env (for DATABASE_URL only), then forces safe test values:
  * isolated "test" schema, simulator messaging, mock LLM, silent logs, test secrets.
  */
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import dotenv from 'dotenv';
 
 dotenv.config({ quiet: true });
@@ -17,6 +19,8 @@ Object.assign(process.env, {
   MESSAGING_PROVIDER: 'simulator',
   LLM_PROVIDER: 'mock',
   SHEETS_PROVIDER: 'csv',
+  // Never the real order sheet: a throwaway file per test run.
+  ORDERS_CSV_PATH: join(tmpdir(), `wa-agent-test-orders-${process.pid}.csv`),
   ALERT_PROVIDER: 'console',
   META_APP_SECRET: 'test_app_secret_123',
   META_VERIFY_TOKEN: 'test_verify_token',

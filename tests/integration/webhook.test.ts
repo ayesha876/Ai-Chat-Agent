@@ -250,13 +250,13 @@ describe('owner echo (takeover from WhatsApp Business app)', () => {
 });
 
 describe('owner admin number', () => {
-  it('messages from OWNER_ADMIN_NUMBER are not a customer chat and get no AI reply', async () => {
+  it('messages from OWNER_ADMIN_NUMBER are commands: no customer chat, no AI, one command reply', async () => {
     await postSigned(app, P.customerText(ids, { from: env.OWNER_ADMIN_NUMBER, name: 'Owner', body: 'orders today' }));
     await settle(adapters);
     expect(await convo(env.OWNER_ADMIN_NUMBER)).toBeUndefined();
-    expect(sentTo(env.OWNER_ADMIN_NUMBER)).toHaveLength(0);
-    const [ev] = await q("SELECT * FROM event_log WHERE kind = 'admin_message' ORDER BY id DESC LIMIT 1");
-    expect(ev?.data).toMatchObject({ text: 'orders today' });
+    expect(sentTo(env.OWNER_ADMIN_NUMBER)).toHaveLength(1);
+    const [ev] = await q("SELECT * FROM event_log WHERE kind = 'admin_command' ORDER BY id DESC LIMIT 1");
+    expect(ev?.data).toMatchObject({ text: 'orders today', command: { kind: 'orders_today' } });
   });
 });
 

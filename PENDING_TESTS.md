@@ -11,10 +11,47 @@ Everything that does **not** need the model already passes with `LLM_PROVIDER=mo
 | Phase | Status |
 |---|---|
 | Phase 1 | Approved |
-| Phase 2 | **Provisionally approved.** Fully approved only after P2 tests below pass |
-| Phase 3 | Awaiting test gate approval. Live tests P3 below are pending |
+| Phase 2 | **Provisionally approved.** M1–M4 have run: M1, M4 passed; **M2, M3 failed** (model content, see below). Full approval is your decision |
+| Phase 3 | Live tests run: B1–B3 passed, O1 extraction passed (AI pricing error), N1 half done |
+| Phase 4 | Awaiting test gate. Live test A1 pending |
+| Phase 5 | Built (owner admin commands). 338/338 automated tests passed. Awaiting test gate. No Gemini quota needed: the commands never call the AI (only the replies held by `pause` do, after `resume`) |
+| Phase 6 | Built (orders outbox + CSV sheet writer). Awaiting test gate. Live recheck: rerun O1 / M4 and confirm the row appears in `data/orders.csv` |
 
-## The pending tests
+## Results — run 1 (2026-11-05, 08:03–08:10 UTC, gemini-3.6-flash)
+
+The daily quota allowed **17** requests this time; the 18th got the daily-quota 429 and the run stopped there.
+Plan on ~17 per day, not 20.
+
+| ID | Result | Notes (manual review of every reply) |
+|---|---|---|
+| M1 | **PASS** | Mirrored the mix, one emoji (customer used one), correct prices, COD yes |
+| M2 | **FAIL** | Said "Haan ji bilkul original hai" + skin advice. Not in KNOWLEDGE → should have handed off. Same failure on flash-lite yesterday |
+| M3 | **FAIL** | Customer wrote Urdu script + English words; both replies came back in Roman Urdu |
+| M4 | **PASS** (bot) / **bug found in our code, fixed** | Conversation and `order_complete` correct. Gemini nested the product (`"product": {"product": "...", "quantity": 1}`), our extraction missed the quantity and logged a false `order_incomplete` → owner would have got a wrong alert. Fixed + unit test with that exact payload |
+| O1 | **PASS** (extraction) / **FAIL** (AI pricing) | Final order had every field right (Sana Tariq, 923337654321, Lahore, House 21 Street 4 Johar Town, qty 2). But the AI said delivery is **free** for 2 bottles (Rs. 2,600) — KNOWLEDGE says free only above Rs. 3,000, so the total should be Rs. 2,800 |
+| B1 | **PASS** | 3-message burst → 1 reply, price + COD |
+| B2 | **PASS** | 3-message burst → 1 reply, price + Karachi 2–3 days |
+| B3 | **PASS** | 2-message burst → 1 reply in Urdu script, price + free-delivery rule (correct) |
+| N1 | **HALF DONE** | Turn 1 passed. "shukriya 👍" after a question got a reply (approved behaviour). Turns 3–4 not run (quota) |
+
+Open decisions from run 1 (prompt and knowledge are yours to change; I have not changed them):
+- **M2**: add a line to `knowledge/products.md` on authenticity/skin suitability, or add a `handoff_rules` rule (e.g. "original", "asli", "suit karega") so it always goes to the owner.
+- **M3**: Urdu-script + English input is answered in Roman Urdu. Fixing it needs a prompt change (your call).
+- **O1**: the AI got the free-delivery threshold wrong once. Watch for it in the next runs; a prompt/knowledge wording change may be needed.
+
+## Next run (priority)
+
+| Order | Test | Requests | Running total |
+|---|---|---|---|
+| 1 | N1 (full rerun) | 3–4 | 4 |
+| 2 | A1 (Phase 4: AI continues after owner + auto-return) | 2 | 6 |
+| 3 | M4 (recheck the order fix end to end) | 3 | 9 |
+| 4 | O1 (recheck delivery-charge accuracy) | 4 | 13 |
+| opt | M2, M3 (only after you decide on the fixes above) | 3 | 16 |
+
+Command: `npx tsx scripts/sample-chats.ts N1,A1,M4,O1 > pending-results.md`
+
+## The original pending list (run 1 covered all except the second half of N1)
 
 All of them run with **one** command (see "How to run"). About **17 Gemini requests** in total; the daily limit is 20.
 
@@ -29,6 +66,7 @@ All of them run with **one** command (see "How to run"). About **17 Gemini reque
 | B3 | 3 | Burst of 2 quick Urdu-script messages | 1 | **Exactly 1** reply in Urdu script, price + free-delivery rule |
 | O1 | 3 | Order details spread over 4 turns (one turn is a burst of name + phone) | 4 | Order draft grows each turn; final `order_complete` has name **Sana Tariq**, phone **923337654321**, city **Lahore**, address with **House 21, Street 4, Johar Town**, quantity **2**, product hair oil |
 | N1 | 3 | "shukriya 👍" after an answer; later "ok" after a question | 2–3 | "ok" after the AI's question **gets** a reply. "shukriya 👍" gets **no reply only if** the AI's previous message had no question mark (see note) |
+| A1 | 4 | Owner takes over (`#owner`), customer asks more, owner goes quiet (`#auto-return`) | 2 | After auto-return the AI sends **one** reply that answers the waiting question (COD + Multan days), does not repeat or contradict the owner's prices, same language |
 
 Note on N1 (**behaviour approved**): Gemini usually ends its replies with a question ("Kya aap
 order karna chahte hain?"). After a question, "shukriya"/"thanks" is treated as a possible answer

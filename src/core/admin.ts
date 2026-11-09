@@ -1,0 +1,175 @@
+/**
+ * Owner admin commands (Phase 5). Messages from OWNER_ADMIN_NUMBER never reach the AI or a
+ * customer: each one is parsed (core/adminCommands.ts), run, and answered with ONE short
+ * message back to the owner.
+ *
+ * Idempotency: the command is recorded by wamid in admin_commands in the same transaction as
+ * its effect, so a Meta retry never runs it twice. The confirmation is sent after commit; if
+ * that send fails the command still stands and the failure is logged.
+ */
+import type { Adapters } from '../adapters/index.js';
+import { env } from '../config/env.js';
+import { rules } from '../config/rules.js';
+import { type Db, withTransaction } from '../db/pool.js';
+import * as adminCommands from '../db/repos/adminCommands.js';
+import * as conversations from '../db/repos/conversations.js';
+import type { Conversation } from '../db/repos/conversations.js';
+import { logEvent, logEventSafe } from '../db/repos/eventLog.js';
+import * as messages from '../db/repos/messages.js';
+import type { HistoryMessage } from '../db/repos/messages.js';
+import * as ordersRepo from '../db/repos/orders.js';
+import * as settings from '../db/repos/settings.js';
+import type { CustomerMessageEvent } from '../webhook/types.js';
+import { type AdminCommand, HELP_TEXT, type NumberCommand, UNKNOWN_REPLY, parseAdminCommand } from './adminCommands.js';
+import { returnToAiByCommand, takeByCommand } from './mode.js';
+import { type OrderDraft, missingFields, withPhoneFallback } from './orderExtraction.js';
+
+const STATUS_MESSAGES = 3;
+const WAITING_LIST_LIMIT = 15;
+const SNIPPET_CHARS = 60;
+const MINUTE_MS = 60_000;
+
+const SENDER_LABEL: Record<HistoryMessage['sender'], string> = { customer: 'Customer', ai: 'AI', owner: 'Aap' };
+
+const label = (c: Pick<Conversation, 'waId' | 'customerName'>) => (c.customerName ? `${c.customerName} (${c.waId})` : c.waId);
+
+/** "45m", "2h 5m", "3d 4h". */
+export function ago(from: Date | null, now: Date): string {
+  if (!from) return '?';
+  const mins = Math.max(0, Math.floor((now.getTime() - from.getTime()) / MINUTE_MS));
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ${mins % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+const snippet = (m: HistoryMessage) => {
+  const text = (m.body ?? '').replace(/\s+/g, ' ').trim() || `[${m.type}]`;
+  return text.length > SNIPPET_CHARS ? `${text.slice(0, SNIPPET_CHARS - 3)}...` : text;
+};
+
+const localTime = (d: Date) =>
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: rules.admin.timezone,
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d);
+
+const modeText = (c: Conversation) => (c.mode === 'ai' ? 'AI' : `Owner (${c.modeReason ?? 'unknown'})`);
+
+async function orderText(c: Conversation, db: Db): Promise<string> {
+  const draft = (await conversations.getOrderDraft(c.id, rules.order.draft_expiry_hours, db)) as OrderDraft | null;
+  if (draft) {
+    // Phone falls back to the WhatsApp number on completion, so it is never really missing.
+    const missing = missingFields(withPhoneFallback(draft, c.waId), rules.order.required_fields);
+    return missing.length ? `ban raha hai (missing: ${missing.join(', ')})` : 'ban raha hai (sab details aa gayi)';
+  }
+  const done = await ordersRepo.lastCompletedAt(c.id, db);
+  return done ? `complete ${localTime(done)}` : 'koi nahi';
+}
+
+async function status(c: Conversation, db: Db): Promise<string> {
+  const recent = await messages.recentForConversation(c.id, STATUS_MESSAGES, db);
+  const lines = [`${label(c)}: ${modeText(c)}`, `Order: ${await orderText(c, db)}`];
+  lines.push(recent.length ? `Last ${recent.length}:` : 'Koi message nahi.');
+  for (const m of recent) lines.push(`${SENDER_LABEL[m.sender]}: ${snippet(m)}`);
+  return lines.join('\n');
+}
+
+async function returnToAi(c: Conversation, db: Db): Promise<string> {
+  const result = await returnToAiByCommand(c.id, db);
+  if (!result.switched) return `${label(c)} pehle se AI ke paas hai.`;
+  const pending = result.replyQueued ? ' Pending message ka jawab AI dega.' : '';
+  const paused = (await settings.isAiPaused(db)) ? ' (AI abhi pause hai: resume likhein.)' : '';
+  return `${label(c)} ab AI ke paas.${pending}${paused}`;
+}
+
+async function take(c: Conversation, db: Db): Promise<string> {
+  await takeByCommand(c.id, db);
+  return `${label(c)} ab aap ke paas. AI chup rahega (wapis: ai ${c.waId}).`;
+}
+
+async function onNumber(kind: NumberCommand, number: string, db: Db): Promise<string> {
+  const c = await conversations.findByWaId(number, db);
+  if (!c) return `${number} ka koi chat nahi mila.`;
+  if (kind === 'ai') return returnToAi(c, db);
+  if (kind === 'take') return take(c, db);
+  return status(c, db);
+}
+
+async function waiting(db: Db, now: Date): Promise<string> {
+  const { total, chats } = await conversations.listOwnerChats(WAITING_LIST_LIMIT, db);
+  if (total === 0) return 'Koi chat aap ke paas nahi. Sab AI ke paas hain.';
+  const lines = [`Aap ke paas ${total} chat${total === 1 ? '' : 's'} (purane pehle):`];
+  chats.forEach((c, i) => lines.push(`${i + 1}. ${label(c)} - ${c.modeReason ?? 'unknown'} - ${ago(c.modeChangedAt, now)}`));
+  if (total > chats.length) lines.push(`+${total - chats.length} aur`);
+  return lines.join('\n');
+}
+
+async function ordersToday(db: Db, now: Date): Promise<string> {
+  const { orders, pieces } = await ordersRepo.completedToday(now, rules.admin.timezone, db);
+  if (orders === 0) return 'Aaj abhi tak koi order nahi.';
+  return `Aaj ${orders} order${orders === 1 ? '' : 's'}, total ${pieces} piece${pieces === 1 ? '' : 's'}.`;
+}
+
+async function setPaused(paused: boolean, db: Db): Promise<string> {
+  const was = await settings.setAiPaused(paused, db);
+  if (was === paused) return paused ? 'AI pehle se band hai.' : 'AI pehle se on hai.';
+  await logEvent(paused ? 'ai_paused' : 'ai_resumed', null, { by: 'owner_command' }, db);
+  return paused
+    ? 'AI sab chats mein band. Aap sab handle karein (wapis: resume).'
+    : 'AI dobara on. Rukay hue jawab ab jayenge.';
+}
+
+/** Runs one command inside the caller's transaction and returns the reply for the owner. */
+export async function executeCommand(cmd: AdminCommand, db: Db, now: Date = new Date()): Promise<string> {
+  switch (cmd.kind) {
+    case 'ai':
+    case 'take':
+    case 'status':
+      return onNumber(cmd.kind, cmd.number, db);
+    case 'bad_number':
+      return `Number samajh nahi aaya. Misal: ${cmd.command} 03001234567`;
+    case 'waiting':
+      return waiting(db, now);
+    case 'orders_today':
+      return ordersToday(db, now);
+    case 'pause':
+      return setPaused(true, db);
+    case 'resume':
+      return setPaused(false, db);
+    case 'help':
+      return HELP_TEXT;
+    case 'unknown':
+      return UNKNOWN_REPLY;
+  }
+}
+
+/** Entry point for every message from OWNER_ADMIN_NUMBER (core/inbound.ts). */
+export async function handleAdminMessage(adapters: Adapters, e: CustomerMessageEvent): Promise<void> {
+  const text = e.type === 'text' ? e.text?.trim() : undefined;
+  if (!text) {
+    // A photo, reaction or voice note is not a command: log it, send nothing.
+    await logEvent('admin_message', null, { wamid: e.wamid, type: e.type, note: 'not a text command: ignored' });
+    return;
+  }
+  const cmd = parseAdminCommand(text);
+  const reply = await withTransaction(async (tx) => {
+    if (!(await adminCommands.insertIfNew(e.wamid, text, cmd.kind, tx))) return null;
+    const r = await executeCommand(cmd, tx);
+    await adminCommands.setReply(e.wamid, r, tx);
+    await logEvent('admin_command', null, { wamid: e.wamid, text, command: cmd }, tx);
+    return r;
+  });
+  if (reply === null) {
+    await logEvent('admin_command_duplicate', null, { wamid: e.wamid });
+    return;
+  }
+  try {
+    await adapters.messaging.sendText(env.OWNER_ADMIN_NUMBER, reply);
+  } catch (err) {
+    await logEventSafe('admin_reply_failed', null, { wamid: e.wamid, command: cmd.kind, error: (err as Error).message });
+  }
+}

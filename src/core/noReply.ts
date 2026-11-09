@@ -9,10 +9,22 @@ export interface NoReplyDecision {
   reason: string;
 }
 
-/** Lowercase, drop emoji / punctuation / extra spaces. Keeps Latin and Urdu letters and digits. */
+/**
+ * Arabic-keyboard letters folded to their Urdu forms (ي→ی, ك→ک, ة/ۃ/ه→ہ, ى→ی), so text typed on
+ * an Arabic layout still matches Urdu phrases.
+ */
+const URDU_FOLD: Record<string, string> = { 'ي': 'ی', 'ى': 'ی', 'ك': 'ک', 'ة': 'ہ', 'ۃ': 'ہ', 'ه': 'ہ' };
+
+/**
+ * Lowercase, fold Arabic letter variants, drop diacritics (so a mark inside a word does not
+ * split it), emoji, punctuation and extra spaces. Keeps Latin and Urdu letters and digits.
+ */
 export function normalizeCloser(text: string): string {
   return text
     .toLowerCase()
+    .normalize('NFC')
+    .replace(/[يىكةۃه]/gu, (c) => URDU_FOLD[c] ?? c)
+    .replace(/\p{M}/gu, '')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();

@@ -6,6 +6,7 @@ import { rules } from './config/rules.js';
 import { drainBackground } from './core/background.js';
 import { systemPrompt } from './core/prompt.js';
 import { startReplyWorker } from './core/replyWorker.js';
+import { startSheetWriter } from './core/sheetWriter.js';
 import { pool } from './db/pool.js';
 import { logger } from './logger.js';
 
@@ -15,6 +16,8 @@ const adapters = createAdapters();
 const app = createApp(adapters);
 // Sends the debounced replies (one per customer turn). Pending jobs from before a restart resume.
 const stopReplyWorker = startReplyWorker(adapters);
+// Appends completed orders to the order sheet (orders table = outbox; retried until written).
+const stopSheetWriter = startSheetWriter(adapters);
 
 const server = app.listen(env.PORT, () => {
   logger.info(
@@ -24,6 +27,7 @@ const server = app.listen(env.PORT, () => {
       llm: env.LLM_PROVIDER === 'free' ? `free (${env.GEMINI_MODEL})` : env.LLM_PROVIDER,
       brand: env.BRAND_NAME,
       alerts: env.ALERT_PROVIDER,
+      sheets: env.SHEETS_PROVIDER === 'csv' ? `csv (${env.ORDERS_CSV_PATH})` : env.SHEETS_PROVIDER,
       schema: env.DB_SCHEMA,
       debounce: rules.debounce,
     },
@@ -35,6 +39,7 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'shutting down');
   server.close();
   stopReplyWorker(); // jobs not started yet stay in the DB and run after restart
+  stopSheetWriter(); // pending orders stay in the DB and are written after restart
   await drainBackground();
   await pool.end();
   process.exit(0);

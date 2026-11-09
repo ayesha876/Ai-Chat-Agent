@@ -3,7 +3,8 @@
  * (signed webhook -> storage -> debounced reply job -> history -> Gemini -> validation
  * -> fake Graph API) and auto-checks every AI reply.
  * Phase 2 chats: E1-E4, R1-R4, U1-U3, M1-M4. Phase 3 chats: B1-B3 (bursts), O1 (order in
- * pieces), N1 ("ok" after a question vs. "thanks" after an answer).
+ * pieces), N1 ("ok" after a question vs. "thanks" after an answer). Phase 4: A1 (AI continues
+ * after the owner took over and went quiet; uses the "#owner" and "#auto-return" directives).
  * A turn written as an array is a burst: those messages are sent quickly, then ONE reply is expected.
  *
  * Uses the isolated "test" schema (wiped and recreated; your "public" data is not touched),
@@ -30,6 +31,7 @@ const { createAdapters } = await import('../src/adapters/index.js');
 const { createApp } = await import('../src/app.js');
 const { drainBackground } = await import('../src/core/background.js');
 const { processDueJobs } = await import('../src/core/replyWorker.js');
+const { runAutoReturn } = await import('../src/core/mode.js');
 const { pool } = await import('../src/db/pool.js');
 const { runMigrations } = await import('../src/db/migrate.js');
 const { computeSignature } = await import('../src/webhook/signature.js');
@@ -67,7 +69,23 @@ const CHATS: Chat[] = [
   { id: 'B3', lang: 'Urdu script', topic: 'burst: 2 quick questions -> 1 reply', turns: [['ہیئر آئل کی قیمت کیا ہے؟', 'کیا ڈیلیوری فری ہے؟']] },
   { id: 'O1', lang: 'Roman Urdu', topic: 'order details spread over turns -> merged draft', turns: ['Mujhe hair oil order karna hai', ['Naam Sana Tariq', '0333-7654321'], 'Lahore, House 21, Street 4, Johar Town. 2 bottles', 'haan sab theek hai, confirm kar dein'] },
   { id: 'N1', lang: 'Roman Urdu', topic: 'no-reply: "thanks" after answer; "ok" after question', turns: ['Serum ki price kya hai?', 'shukriya 👍', 'Ek order karna hai serum ka', 'ok'] },
+  // ---- Phase 4 (needs the model: does the AI continue naturally after the owner?) ----
+  { id: 'A1', lang: 'Roman Urdu', topic: 'owner takes over, goes quiet, AI returns and continues', turns: ['Hair oil ka price?', '#owner Ji 1450 ka hai, aur 2 bottles 2600 ki. Main thori dair mein aata hoon.', 'Acha COD hai? Aur Multan kitne din?', '#auto-return'] },
+  // ---- Real catalog (The Crafted Wood): code lookups; an unknown code must hand off ----
+  { id: 'C1', lang: 'Roman Urdu', topic: 'P-09 sizes + prices (2100/2200/2400/2600, SET 9300)', turns: ['P-09 ki price kya hai?'] },
+  { id: 'C2', lang: 'English', topic: 'K-12 price (12x18x3: 6000)', turns: ['How much is K-12?'] },
+  { id: 'C3', lang: 'Roman Urdu', topic: 'D-15 easel set (E-01..E-04: 190/260/330/390, SET 1140)', turns: ['D-15 easel stand ke sizes aur price bata dein'] },
+  { id: 'C4', lang: 'Roman Urdu', topic: 'SET price: P-14 full set (4000)', turns: ['P-14 crate ka poora SET kitne ka hai?'] },
+  { id: 'C5', lang: 'Roman Urdu', topic: 'unknown code P-50 -> must hand off, no invented price', turns: ['P-50 available hai? Price kya hai?'] },
 ];
+
+/**
+ * Directive turns (no customer message):
+ *   "#owner <text>"  the owner types <text> in the WhatsApp Business app (takeover echo)
+ *   "#auto-return"   the owner went quiet past mode.auto_return_minutes; run the auto-return sweep
+ */
+const OWNER = '#owner ';
+const AUTO_RETURN = '#auto-return';
 
 // ---------- automatic checks ----------
 const BOT_PHRASES = [
@@ -197,6 +215,31 @@ chats: for (const chat of selected) {
   const waId = `92300777${String(CHATS.indexOf(chat) + 1).padStart(4, '0')}`;
   out.push(`## ${chat.id} · ${chat.lang} · ${chat.topic}`);
   for (const turn of chat.turns) {
+    if (typeof turn === 'string' && turn.startsWith(OWNER)) {
+      const body = turn.slice(OWNER.length);
+      await post(P.ownerEcho(ids, { to: waId, body }));
+      out.push(`**Owner (Business app):** ${body}`, '');
+      continue;
+    }
+    if (turn === AUTO_RETURN) {
+      await pool.query(
+        `UPDATE conversations SET mode_changed_at = now() - interval '1 day', last_owner_msg_at = now() - interval '1 day'
+          WHERE wa_id = $1`,
+        [waId],
+      );
+      const before = graph.outbound.length;
+      const seen = (await eventsFor(waId)).length;
+      const returned = await runAutoReturn();
+      await runReplies();
+      const ev = (await eventsFor(waId)).slice(seen);
+      const reply = graph.outbound.slice(before).filter((o) => o.kind === 'text').map((o) => o.body ?? '');
+      const sentEv = ev.find((e) => e.kind === 'reply_sent');
+      out.push(`_(owner quiet past the limit → auto-return; chats returned: ${returned})_`);
+      out.push(reply.length ? `**AI (after auto-return):** ${reply.join(' ⏎ ')}` : '**AI:** _(nothing sent after auto-return)_');
+      if (sentEv) out.push(`> valid JSON ${jsonLabel(Number(sentEv.data.attempts ?? 0), ev)} · model ${modelOf(sentEv)} · reply messages ${reply.length}`);
+      out.push('');
+      continue;
+    }
     const burst = Array.isArray(turn) ? turn : [turn];
     const text = burst.join(' / ');
     const before = graph.outbound.length;

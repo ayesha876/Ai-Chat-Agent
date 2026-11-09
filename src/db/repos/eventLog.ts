@@ -27,7 +27,27 @@ export type EventKind =
   | 'order_incomplete'
   | 'no_reply_needed'
   | 'reply_superseded'
-  | 'reply_job_failed';
+  | 'reply_job_failed'
+  | 'rule_triggered'
+  | 'reply_cancelled'
+  | 'reply_overlapped_owner'
+  | 'handoff_alert_failed'
+  | 'reply_held'
+  | 'admin_command'
+  | 'admin_command_duplicate'
+  | 'admin_reply_failed'
+  | 'ai_paused'
+  | 'ai_resumed'
+  | 'order_written'
+  | 'order_sheet_retry'
+  | 'order_sheet_failed';
+
+/** Audit log that never throws: for paths where a DB blip must not abort a reply or an owner alert. */
+export async function logEventSafe(kind: EventKind, conversationId: number | null, data: object = {}): Promise<void> {
+  await logEvent(kind, conversationId, data).catch((err: unknown) =>
+    logger.error({ err, kind, conversationId }, 'could not write event_log'),
+  );
+}
 
 export async function logEvent(
   kind: EventKind,

@@ -69,6 +69,26 @@ describe('fromModelOrder', () => {
     expect(fromModelOrder({ quantity: '2 بوتل' }).quantity).toBe(2);
   });
 
+  // Found in the live test run (M4, O1): Gemini nested the product with its quantity.
+  it('reads a nested product object (quantity inside it)', () => {
+    expect(fromModelOrder({ name: 'Bilal', product: { product: 'Aloe Vera Gel 150g', quantity: 1 } })).toEqual({
+      name: 'Bilal',
+      product: 'Aloe Vera Gel 150g',
+      quantity: 1,
+    });
+  });
+
+  it('reads an item list, totals the quantity, and lets a top-level quantity win', () => {
+    expect(fromModelOrder({ items: [{ name: 'Hair Oil', qty: 2 }, { product_name: 'Serum', quantity: '1' }] })).toEqual({
+      product: 'Hair Oil x2, Serum x1',
+      quantity: 3,
+    });
+    expect(fromModelOrder({ quantity: 5, product: { name: 'Hair Oil', quantity: 2 } }).quantity).toBe(5);
+    expect(fromModelOrder({ items: [{ name: 'Hair Oil' }, { name: 'Serum', qty: 1 }] })).toEqual({
+      product: 'Hair Oil, Serum x1',
+    });
+  });
+
   it('joins a product list', () => {
     expect(fromModelOrder({ items: ['Hair Oil', 'Serum'] }).product).toBe('Hair Oil, Serum');
   });

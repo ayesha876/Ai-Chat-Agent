@@ -63,21 +63,48 @@ function toText(v: unknown): string | undefined {
   return s && !/^(n\/?a|null|none|unknown|-)$/i.test(s) ? s : undefined;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const pickFrom = (obj: Record<string, unknown>, f: OrderField) => {
+  const byKey = new Map(Object.entries(obj).map(([k, v]) => [keyOf(k), v]));
+  return ALIASES[f].map((a) => byKey.get(a)).find((v) => v !== undefined && v !== null);
+};
+
+/**
+ * The model sometimes nests the product: {"product": {"product": "Aloe Vera Gel", "quantity": 1}}
+ * or {"items": [{"name": "Hair Oil", "qty": 2}, ...]}. Returns a readable product text and,
+ * when every item has one, the total quantity.
+ */
+function fromProductValue(v: unknown): { product?: string; quantity?: number } {
+  const items = Array.isArray(v) ? v : [v];
+  if (!items.some(isRecord)) return { product: toText(v) };
+  const parsed = items.map((it) =>
+    isRecord(it)
+      ? { name: toText(pickFrom(it, 'product') ?? pickFrom(it, 'name')), qty: toQuantity(pickFrom(it, 'quantity')) }
+      : { name: toText(it), qty: undefined },
+  );
+  const named = parsed.filter((p) => p.name);
+  const product =
+    named.length === 1 ? named[0]?.name : named.map((p) => (p.qty ? `${p.name} x${p.qty}` : p.name)).join(', ') || undefined;
+  const total = parsed.every((p) => p.qty) ? parsed.reduce((s, p) => s + (p.qty ?? 0), 0) : undefined;
+  return { product, quantity: toQuantity(total) };
+}
+
 /** Maps the model's `order` object onto our fields; unknown keys are ignored. */
 export function fromModelOrder(order: Record<string, unknown> | undefined): OrderDraft {
   if (!order) return {};
-  const byKey = new Map(Object.entries(order).map(([k, v]) => [keyOf(k), v]));
-  const pick = (f: OrderField) => ALIASES[f].map((a) => byKey.get(a)).find((v) => v !== undefined && v !== null);
+  const pick = (f: OrderField) => pickFrom(order, f);
   const rawPhone = toText(pick('phone'));
   const phone = rawPhone ? normalizePhone(rawPhone) : undefined;
+  const nested = fromProductValue(pick('product'));
   return compact({
     name: toText(pick('name')),
     phone,
     phone_source: phone ? 'customer' : undefined,
     city: toText(pick('city')),
     address: toText(pick('address')),
-    quantity: toQuantity(pick('quantity')),
-    product: toText(pick('product')),
+    // A top-level quantity wins; otherwise the one inside the product object(s).
+    quantity: toQuantity(pick('quantity')) ?? nested.quantity,
+    product: nested.product,
   });
 }
 

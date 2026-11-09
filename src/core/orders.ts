@@ -3,16 +3,25 @@
  * "order_complete". Fields typed by the customer (phone/city/quantity) are only picked up
  * once an order is actually in progress, only fill fields that are still empty, and are
  * never taken from questions, so "Lahore delivery?" neither starts nor changes a draft.
+ *
+ * Three steps, so the order is saved atomically with the sent confirmation (Phase 6):
+ *   planOrder()   before sending: works out what the reply means for the order (reads only)
+ *   saveOrder()   after sending, in the SAME transaction that stores the sent message:
+ *                 draft update, or a pending `orders` row for the sheet writer
+ *   notifyOrder() after commit: owner alert for an order the AI closed too early
  */
 import type { Adapters } from '../adapters/index.js';
 import { rules } from '../config/rules.js';
+import type { Db } from '../db/pool.js';
 import * as conversations from '../db/repos/conversations.js';
 import type { Conversation } from '../db/repos/conversations.js';
 import { logEvent } from '../db/repos/eventLog.js';
+import * as ordersRepo from '../db/repos/orders.js';
 import { logger } from '../logger.js';
 import type { AgentDecision } from './agentOutput.js';
 import {
   type OrderDraft,
+  type OrderField,
   fromCustomerText,
   fromModelOrder,
   isEmptyDraft,
@@ -23,44 +32,78 @@ import {
 
 export type OrderOutcome = 'none' | 'draft_updated' | 'completed' | 'incomplete';
 
+export type OrderPlan =
+  | { kind: 'none' }
+  | { kind: 'draft'; draft: OrderDraft }
+  | { kind: 'complete'; order: OrderDraft }
+  | { kind: 'incomplete'; order: OrderDraft; missing: OrderField[] };
+
+const NONE: OrderPlan = { kind: 'none' };
 const sameDraft = (a: OrderDraft, b: OrderDraft) => JSON.stringify(a) === JSON.stringify(b);
 
-export async function trackOrder(
-  adapters: Adapters,
+/** What this AI reply means for the order. Reads the current draft; writes nothing. */
+export async function planOrder(
   convo: Conversation,
   decision: AgentDecision,
   customerTexts: readonly string[],
-): Promise<OrderOutcome> {
-  const existing = ((await conversations.getOrderDraft(convo.id, rules.order.draft_expiry_hours)) ?? {}) as OrderDraft;
+  db?: Db,
+): Promise<OrderPlan> {
+  const existing = ((await conversations.getOrderDraft(convo.id, rules.order.draft_expiry_hours, db)) ?? {}) as OrderDraft;
   const fromModel = fromModelOrder(decision.order);
   const inProgress = !isEmptyDraft(existing) || !isEmptyDraft(fromModel) || decision.action === 'order_complete';
-  if (!inProgress) return 'none';
+  if (!inProgress) return NONE;
 
   // Precedence: the AI's fields > what we already have > fields read from the customer's text.
   // Text-derived values only FILL gaps, so "do you deliver to Lahore?" can't overwrite a city.
   const merged = mergeDrafts(fromCustomerText(customerTexts, rules.order.cities), existing, fromModel);
 
   if (decision.action !== 'order_complete') {
-    if (sameDraft(merged, existing)) return 'none';
-    await conversations.setOrderDraft(convo.id, merged);
-    await logEvent('order_draft_updated', convo.id, { order: merged });
-    return 'draft_updated';
+    return sameDraft(merged, existing) ? NONE : { kind: 'draft', draft: merged };
   }
-
   const order = withPhoneFallback(merged, convo.waId);
   const missing = missingFields(order, rules.order.required_fields);
-  if (missing.length > 0) {
-    // The AI said "done" too early. Keep collecting, and tell the owner so nothing is lost.
-    await conversations.setOrderDraft(convo.id, order);
-    await logEvent('order_incomplete', convo.id, { order, missing });
-    await adapters.alerts
-      .sendText(`Order from ${convo.customerName ?? convo.waId} (${convo.waId}) is missing: ${missing.join(', ')}`)
-      .catch((err: unknown) => logger.error({ err, conversationId: convo.id }, 'order alert failed'));
-    return 'incomplete';
-  }
+  return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', order };
+}
 
-  // Phase 6 writes this to the order sheet.
-  await logEvent('order_complete', convo.id, { order });
-  await conversations.setOrderDraft(convo.id, null);
-  return 'completed';
+/**
+ * Applies the plan inside the caller's transaction (the one storing the sent confirmation
+ * `replyWamid`). A completed order becomes a pending `orders` row for the sheet writer.
+ */
+export async function saveOrder(convo: Conversation, plan: OrderPlan, replyWamid: string, tx: Db): Promise<OrderOutcome> {
+  switch (plan.kind) {
+    case 'none':
+      return 'none';
+    case 'draft':
+      await conversations.setOrderDraft(convo.id, plan.draft, tx);
+      await logEvent('order_draft_updated', convo.id, { order: plan.draft }, tx);
+      return 'draft_updated';
+    case 'incomplete':
+      // The AI said "done" too early. Keep collecting; notifyOrder() tells the owner.
+      await conversations.setOrderDraft(convo.id, plan.order, tx);
+      await logEvent('order_incomplete', convo.id, { order: plan.order, missing: plan.missing }, tx);
+      return 'incomplete';
+    case 'complete':
+      await ordersRepo.insertPending(
+        {
+          conversationId: convo.id,
+          replyWamid,
+          order: plan.order,
+          source: convo.entrySource,
+          adId: convo.referral?.source_id ?? null,
+          handledBy: 'ai',
+        },
+        tx,
+      );
+      await logEvent('order_complete', convo.id, { order: plan.order }, tx);
+      await conversations.setOrderDraft(convo.id, null, tx);
+      return 'completed';
+  }
+}
+
+/** After commit: an order the AI closed with fields missing must reach the owner. */
+export async function notifyOrder(adapters: Adapters, convo: Conversation, plan: OrderPlan): Promise<void> {
+  if (plan.kind !== 'incomplete') return;
+  await adapters.alerts
+    .sendText(`Order from ${convo.customerName ?? convo.waId} (${convo.waId}) is missing: ${plan.missing.join(', ')}`)
+    .catch((err: unknown) => logger.error({ err, conversationId: convo.id }, 'order alert failed'));
 }

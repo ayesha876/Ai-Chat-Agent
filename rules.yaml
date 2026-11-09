@@ -1,6 +1,7 @@
 # Business rules. Edit freely; the server reads this file at startup.
-# Phase 1: "entry_points". Phase 2: "agent". Phase 3: "debounce", "no_reply", "order". Later phases add
-# handoff rules, auto-return timer, cost settings, etc.
+# Phase 1: "entry_points". Phase 2: "agent". Phase 3: "debounce", "no_reply", "order".
+# Phase 4: "handoff_rules", "mode". Later phases add
+# admin commands, cost settings, etc.
 
 entry_points:
   # How long the Meta free entry point window stays open after a
@@ -88,3 +89,120 @@ order:
     - Okara
     - Wah Cantt
     - Rahim Yar Khan
+
+handoff_rules:
+  # Checked on every customer turn BEFORE the AI (no LLM call, guaranteed behaviour).
+  # If any phrase appears (whole words, any case), the customer gets the short holding
+  # reply below and the chat goes to the owner, who gets an alert. First matching rule wins.
+  # Keep phrases specific: "are you a human?" must NOT match (the AI answers that honestly).
+  # Optional "unless": a message that also contains one of these does not trigger the rule.
+  # Matching ignores case, punctuation, emoji and diacritics; Arabic-keyboard letters
+  # (ي ك ة ه) are treated as their Urdu forms.
+  rules:
+    - name: human_request
+      reason: Customer asked to talk to a person
+      phrases:
+        - talk to a human
+        - talk to human
+        - talk to a real person
+        - talk to a person
+        - talk to an agent
+        - talk to someone
+        - speak to a human
+        - human please
+        - real person please
+        - speak to the owner
+        - talk to the owner
+        - call me
+        - owner se baat
+        - malik se baat
+        - insaan se baat
+        - insan se baat
+        - kisi insaan se
+        - manager se baat
+        - kisi se baat karwa
+        - call karo
+        - call karein
+        - انسان سے بات
+        - مالک سے بات
+    - name: refund
+      reason: Customer wants a refund
+      phrases:
+        - refund
+        - money back
+        - paise wapas
+        - paise wapis
+        - paisay wapas
+        - paisay wapis
+        - paisa wapas
+        - pese wapas
+        - cancel order
+        - order cancel
+        - پیسے واپس
+        - ریفنڈ
+      # "What is your refund policy?" is a normal question the AI answers from KNOWLEDGE.
+      unless:
+        - policy
+        - پالیسی
+    - name: complaint
+      reason: Complaint, damaged/wrong product, or angry customer
+      phrases:
+        - complaint
+        - fraud
+        - scam
+        - cheated
+        - dhoka
+        - dhokha
+        - bakwas
+        - worst
+        - damaged
+        - broken
+        - wrong item
+        - wrong product
+        - not received
+        - kharab nikla
+        - toota hua
+        - tuta hua
+        - galat product
+        - ghalat product
+        - consumer court
+        - police
+        - fia
+        - شکایت
+        - دھوکہ
+        - فراڈ
+        - ٹوٹا ہوا
+        - خراب نکلا
+    - name: wholesale
+      reason: Bulk or wholesale request
+      phrases:
+        - wholesale
+        - bulk
+        - dealer
+        - dealership
+        - reseller
+        - thok
+        - ہول سیل
+  # Holding reply sent when a rule hands off, in the customer's script. Must not mention the
+  # owner or a transfer (same rule as the system prompt). Empty text = hand off silently.
+  holding_replies:
+    english: One moment, let me check this for you.
+    roman_urdu: Ek minute, check kar ke batata hoon.
+    urdu: ایک منٹ، چیک کر کے بتاتا ہوں۔
+
+mode:
+  # After the owner takes over (by typing in the Business app), or after a TECHNICAL handoff
+  # (AI/Gemini error, send failure), the AI comes back on its own once the owner has been
+  # quiet this many minutes. Customer messages the owner left unanswered then get an AI reply.
+  # 0 = never (the owner gives chats back with the "ai <number>" command).
+  # 60 is the default (approved by the owner 2026-11-06). Chats taken with "take <number>"
+  # never auto-return.
+  auto_return_minutes: 60
+  # Also give back customer-sensitive handoffs (handoff rules: refund, complaint, asked for a
+  # person, wholesale; and the AI's own "handoff")? Default false: those stay with the owner,
+  # even after the owner replied, because the owner may be handling them by phone.
+  auto_return_unanswered_handoffs: false
+
+admin:
+  # Owner commands (sent from OWNER_ADMIN_NUMBER). "orders today" counts from local midnight here.
+  timezone: Asia/Karachi

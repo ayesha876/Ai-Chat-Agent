@@ -10,6 +10,8 @@ import { MockLLMProvider } from './llm/mock.js';
 import type { LLMProvider } from './llm/types.js';
 import { GraphMessagingProvider } from './messaging/graphClient.js';
 import type { MessagingProvider } from './messaging/types.js';
+import { CsvSheetsProvider } from './sheets/csv.js';
+import type { SheetsProvider } from './sheets/types.js';
 
 const META_GRAPH_URL = 'https://graph.facebook.com';
 
@@ -52,12 +54,27 @@ export function createAlertProvider(): AlertProvider {
   }
 }
 
+export function createSheetsProvider(): SheetsProvider {
+  switch (env.SHEETS_PROVIDER) {
+    case 'csv':
+      return new CsvSheetsProvider(env.ORDERS_CSV_PATH);
+    case 'google_sheets':
+      return notYet('SHEETS_PROVIDER', 'google_sheets', 9);
+  }
+}
+
 export interface Adapters {
   messaging: MessagingProvider;
   llm: LLMProvider;
   alerts: AlertProvider;
+  sheets: SheetsProvider;
 }
 
 export function createAdapters(): Adapters {
-  return { messaging: createMessagingProvider(), llm: createLLMProvider(), alerts: createAlertProvider() };
+  return {
+    messaging: createMessagingProvider(),
+    llm: createLLMProvider(),
+    alerts: createAlertProvider(),
+    sheets: createSheetsProvider(),
+  };
 }

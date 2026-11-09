@@ -168,6 +168,15 @@ export async function complete(
   return false;
 }
 
+/** Gives the job back unanswered (AI paused): unclaimed, no attempt counted, runs again later. */
+export async function release(conversationId: number, claimToken: Date, db: Db = pool): Promise<void> {
+  await db.query(
+    `UPDATE reply_jobs SET claimed_at = NULL, claimed_generation = NULL, updated_at = now()
+      WHERE conversation_id = $1 AND claimed_at = $2`,
+    [conversationId, claimToken],
+  );
+}
+
 /** After a processing error: retry later, counting the attempt. Returns the new attempt count. */
 export async function retryLater(conversationId: number, dueAt: Date, db: Db = pool): Promise<number> {
   const { rows } = await db.query<{ attempts: number }>(
