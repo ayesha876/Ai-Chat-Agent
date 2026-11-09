@@ -20,9 +20,14 @@ describe('buildSystemPrompt', () => {
     expect(built).not.toContain(BRAND_PLACEHOLDER);
     expect(built).not.toContain(KNOWLEDGE_PLACEHOLDER);
     expect(built).toContain('You are the WhatsApp sales assistant for Glow & Co $1.');
-    expect(built).toContain('Herbal Hair Oil 200ml');
-    // The DUMMY banner is an HTML comment for humans and must not reach the AI.
-    expect(built).not.toContain('DUMMY');
+    // The whole knowledge file (whatever catalog it holds) is inserted, minus HTML comments.
+    const knowledge = readFileSync(resolve('knowledge/products.md'), 'utf8')
+      .replace(/^﻿/, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .trim();
+    expect(knowledge.length).toBeGreaterThan(0);
+    expect(built).toContain(knowledge);
+    // HTML comments (e.g. a DUMMY banner) are notes for humans and must not reach the AI.
     expect(built).not.toContain('<!--');
     // Everything before KNOWLEDGE is the original text with only [BRAND] replaced.
     const head = raw.slice(0, raw.indexOf(KNOWLEDGE_PLACEHOLDER)).split(BRAND_PLACEHOLDER).join('Glow & Co $1');
