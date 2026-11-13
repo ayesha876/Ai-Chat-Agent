@@ -21,8 +21,10 @@ import * as ordersRepo from '../db/repos/orders.js';
 import * as settings from '../db/repos/settings.js';
 import type { CustomerMessageEvent } from '../webhook/types.js';
 import { type AdminCommand, HELP_TEXT, type NumberCommand, UNKNOWN_REPLY, parseAdminCommand } from './adminCommands.js';
+import { buildCostReport } from './costTracking.js';
 import { returnToAiByCommand, takeByCommand } from './mode.js';
 import { type OrderDraft, missingFields, withPhoneFallback } from './orderExtraction.js';
+import { isServiceWindowOpen } from './windows.js';
 
 const STATUS_MESSAGES = 3;
 const WAITING_LIST_LIMIT = 15;
@@ -70,9 +72,21 @@ async function orderText(c: Conversation, db: Db): Promise<string> {
   return done ? `complete ${localTime(done)}` : 'koi nahi';
 }
 
-async function status(c: Conversation, db: Db): Promise<string> {
+/** "24h window: khula (10 Nov, 14:05 tak)" plus the free ad window while it lasts (Phase 7). */
+export function windowText(c: Pick<Conversation, 'serviceWindowExpiresAt' | 'freeWindowExpiresAt'>, now: Date): string {
+  const open = isServiceWindowOpen(c.serviceWindowExpiresAt, now, rules.windows.safety_minutes);
+  const service =
+    open && c.serviceWindowExpiresAt ? `khula (${localTime(c.serviceWindowExpiresAt)} tak)` : 'band (AI reply nahi kar sakta)';
+  const freeAd =
+    c.freeWindowExpiresAt && c.freeWindowExpiresAt.getTime() > now.getTime()
+      ? ` | Free ad window: ${localTime(c.freeWindowExpiresAt)} tak`
+      : '';
+  return `24h window: ${service}${freeAd}`;
+}
+
+async function status(c: Conversation, db: Db, now: Date): Promise<string> {
   const recent = await messages.recentForConversation(c.id, STATUS_MESSAGES, db);
-  const lines = [`${label(c)}: ${modeText(c)}`, `Order: ${await orderText(c, db)}`];
+  const lines = [`${label(c)}: ${modeText(c)}`, `Order: ${await orderText(c, db)}`, windowText(c, now)];
   lines.push(recent.length ? `Last ${recent.length}:` : 'Koi message nahi.');
   for (const m of recent) lines.push(`${SENDER_LABEL[m.sender]}: ${snippet(m)}`);
   return lines.join('\n');
@@ -91,12 +105,12 @@ async function take(c: Conversation, db: Db): Promise<string> {
   return `${label(c)} ab aap ke paas. AI chup rahega (wapis: ai ${c.waId}).`;
 }
 
-async function onNumber(kind: NumberCommand, number: string, db: Db): Promise<string> {
+async function onNumber(kind: NumberCommand, number: string, db: Db, now: Date): Promise<string> {
   const c = await conversations.findByWaId(number, db);
   if (!c) return `${number} ka koi chat nahi mila.`;
   if (kind === 'ai') return returnToAi(c, db);
   if (kind === 'take') return take(c, db);
-  return status(c, db);
+  return status(c, db, now);
 }
 
 async function waiting(db: Db, now: Date): Promise<string> {
@@ -129,7 +143,7 @@ export async function executeCommand(cmd: AdminCommand, db: Db, now: Date = new 
     case 'ai':
     case 'take':
     case 'status':
-      return onNumber(cmd.kind, cmd.number, db);
+      return onNumber(cmd.kind, cmd.number, db, now);
     case 'bad_number':
       return `Number samajh nahi aaya. Misal: ${cmd.command} 03001234567`;
     case 'waiting':
@@ -140,6 +154,8 @@ export async function executeCommand(cmd: AdminCommand, db: Db, now: Date = new 
       return setPaused(true, db);
     case 'resume':
       return setPaused(false, db);
+    case 'cost':
+      return buildCostReport(now, db);
     case 'help':
       return HELP_TEXT;
     case 'unknown':

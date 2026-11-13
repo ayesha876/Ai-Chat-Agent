@@ -109,6 +109,19 @@ export async function setReferral(
 }
 
 /**
+ * Meta reported the real end of this chat's free entry point (ad) window: it replaces our
+ * estimate. Returns true if the stored value changed.
+ */
+export async function setFreeWindowExpiry(id: number, expiresAt: Date, db: Db = pool): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE conversations SET free_window_expires_at = $2, updated_at = now()
+      WHERE id = $1 AND free_window_expires_at IS DISTINCT FROM $2::timestamptz`,
+    [id, expiresAt],
+  );
+  return rowCount === 1;
+}
+
+/**
  * Sets the mode and returns the previous mode (null if the conversation does not exist).
  * If the chat is already in that mode, the original reason and change time are kept, so an
  * owner replying in a refund chat does not turn "rule:refund" into a plain owner takeover.

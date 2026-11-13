@@ -40,6 +40,7 @@ Commands (current customer is used unless noted):
   admin <msg>                message from OWNER_ADMIN_NUMBER (admin command)
   history                    send a sample history sync chunk
   history-declined           owner declined history sharing
+  fail-window                Meta reports the next AI message as failed: 24h window closed (131047)
   dup                        resend the last webhook exactly (Meta retry / dedupe test)
   badsig <msg>               send a text with a wrong signature (must be rejected)
   as <number> [name]         switch current customer (digits, e.g. 923009998877)
@@ -67,15 +68,53 @@ async function send(payload: object): Promise<void> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Customers who came from an ad: when Meta's free entry point window ends (opened by our first reply). */
+const freeAdWindowUntil = new Map<string, Date | null>();
+const FREE_AD_WINDOW_MS = 72 * 3_600_000;
+
+/**
+ * Meta's per-message pricing (Phase 7): replies in an ad chat are free entry point messages
+ * (with the window's expiry); every other reply is a free customer service message. The
+ * simulator does not model the 1,000/month free tier (use `fail-window` for the 24h error).
+ */
+function pricingFor(to: string): { pricing: P.PricingInput; conversation?: P.ConversationInput } {
+  if (freeAdWindowUntil.has(to)) {
+    const until = freeAdWindowUntil.get(to) ?? new Date(Date.now() + FREE_AD_WINDOW_MS);
+    freeAdWindowUntil.set(to, until);
+    if (until.getTime() > Date.now()) {
+      return {
+        pricing: { billable: false, pricing_model: 'PMP', category: 'referral_conversion', type: 'free_entry_point' },
+        conversation: { id: `conv-${to}`, expiresAt: until, originType: 'referral_conversion' },
+      };
+    }
+  }
+  return { pricing: { billable: false, pricing_model: 'PMP', category: 'service', type: 'free_customer_service' } };
+}
+
+/** Next AI message gets Meta's async 131047 "24h window closed" failure instead of delivered/read. */
+let failNextWithWindowClosed = false;
+
 /** After the bot sends a message, play Meta's status lifecycle back to the server. */
 async function playStatuses(rec: OutboundRecord): Promise<void> {
   if (!rec.wamid || !rec.to) return;
-  // Phase 1: every reply is priced as a regular billable service message. Phase 7 adds real free/billable logic.
-  const pricing: P.PricingInput = { billable: true, pricing_model: 'PMP', category: 'service', type: 'regular' };
+  const { pricing, conversation } = pricingFor(rec.to);
+  if (failNextWithWindowClosed && rec.to !== env.OWNER_ADMIN_NUMBER) {
+    failNextWithWindowClosed = false;
+    await sleep(300);
+    await postWebhook(JSON.stringify(P.statusUpdate(ids, { wamid: rec.wamid, status: 'failed', recipient: rec.to, errorCode: 131047 })));
+    return;
+  }
   for (const status of ['sent', 'delivered', 'read'] as const) {
     await sleep(300);
+    const sent = status === 'sent';
     const body = JSON.stringify(
-      P.statusUpdate(ids, { wamid: rec.wamid, status, recipient: rec.to, pricing: status === 'sent' ? pricing : undefined }),
+      P.statusUpdate(ids, {
+        wamid: rec.wamid,
+        status,
+        recipient: rec.to,
+        pricing,
+        ...(sent && conversation ? { conversation } : {}),
+      }),
     );
     await postWebhook(body);
   }
@@ -149,6 +188,7 @@ async function handle(line: string): Promise<boolean> {
         return true;
       }
       const referral = platform === 'fb' ? P.fbAdReferral() : P.igAdReferral();
+      if (!freeAdWindowUntil.has(from)) freeAdWindowUntil.set(from, null); // opens on our first reply
       await send(P.customerText(ids, { from, name, body: msg.join(' ') || 'Can I get more info about this?', referral }));
       return true;
     }
@@ -178,6 +218,10 @@ async function handle(line: string): Promise<boolean> {
       return true;
     case 'history-declined':
       await send(P.historyDeclined(ids));
+      return true;
+    case 'fail-window':
+      failNextWithWindowClosed = true;
+      console.log(c.info('  next AI message will fail with 131047 (24h window closed)'));
       return true;
     case 'dup':
       if (!state.lastRawBody) console.log(c.warn('  nothing sent yet'));

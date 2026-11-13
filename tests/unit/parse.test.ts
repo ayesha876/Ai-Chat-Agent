@@ -50,6 +50,18 @@ describe('parseWebhook', () => {
     expect(events[0] as StatusEvent).toMatchObject({ kind: 'status', wamid: 'wamid.S', status: 'sent', pricing });
   });
 
+  it('parses the free entry point conversation (expiry) from a sent status', () => {
+    const pricing: P.PricingInput = { billable: false, pricing_model: 'PMP', category: 'referral_conversion', type: 'free_entry_point' };
+    const conversation = { id: 'conv-1', expiresAt: new Date('2026-11-12T10:00:00Z'), originType: 'referral_conversion' };
+    const { events } = parseWebhook(
+      P.statusUpdate(ids, { wamid: 'wamid.FEP', status: 'sent', recipient: '92300', pricing, conversation }),
+    );
+    expect((events[0] as StatusEvent).conversation).toEqual({
+      expiresAt: new Date('2026-11-12T10:00:00Z'),
+      originType: 'referral_conversion',
+    });
+  });
+
   it('parses failed status with errors', () => {
     const { events } = parseWebhook(P.statusUpdate(ids, { wamid: 'wamid.F', status: 'failed', recipient: '92300' }));
     expect((events[0] as StatusEvent).errors?.length).toBe(1);

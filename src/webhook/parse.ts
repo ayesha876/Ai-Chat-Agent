@@ -85,6 +85,15 @@ const statusSchema = z.looseObject({
       subtype: optStr,
     })
     .optional(),
+  // Since Graph v24 only sent for free entry point (ad) conversations; expiry only on "sent".
+  // Meta sends expiration_timestamp as a string or a number depending on the version.
+  conversation: z
+    .looseObject({
+      id: optStr,
+      expiration_timestamp: z.union([unixTs, z.number().int().nonnegative().max(99_999_999_999)]).optional(),
+      origin: z.looseObject({ type: optStr }).optional(),
+    })
+    .optional(),
   errors: z.array(z.unknown()).optional(),
 });
 
@@ -196,6 +205,8 @@ function parseStatuses(items: unknown[], problems: string[]): StatusEvent[] {
       problems.push('skipped malformed status');
       continue;
     }
+    const conv = r.data.conversation;
+    const expiry = conv?.expiration_timestamp;
     out.push({
       kind: 'status',
       wamid: r.data.id,
@@ -203,6 +214,14 @@ function parseStatuses(items: unknown[], problems: string[]): StatusEvent[] {
       recipient: r.data.recipient_id,
       timestamp: toDate(r.data.timestamp),
       pricing: r.data.pricing,
+      ...(conv
+        ? {
+            conversation: {
+              ...(expiry !== undefined ? { expiresAt: toDate(String(expiry)) } : {}),
+              ...(conv.origin?.type ? { originType: conv.origin.type } : {}),
+            },
+          }
+        : {}),
       errors: r.data.errors,
       raw: item,
     });

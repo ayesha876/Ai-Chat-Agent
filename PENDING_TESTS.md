@@ -16,6 +16,24 @@ Everything that does **not** need the model already passes with `LLM_PROVIDER=mo
 | Phase 4 | Awaiting test gate. Live test A1 pending |
 | Phase 5 | Built (owner admin commands). 338/338 automated tests passed. Awaiting test gate. No Gemini quota needed: the commands never call the AI (only the replies held by `pause` do, after `resume`) |
 | Phase 6 | Built (orders outbox + CSV sheet writer). Awaiting test gate. Live recheck: rerun O1 / M4 and confirm the row appears in `data/orders.csv` |
+| Phase 7 | Built (24h window guard, message costs, free tier alerts, `cost` command). Awaiting test gate (see below). No Gemini quota needed |
+
+## Phase 7 test gate (simulator, no Gemini quota: `LLM_PROVIDER=mock` is enough)
+
+Run `npm run migrate` once, then `npm run dev` and `npm run sim` in a second terminal.
+
+| ID | Do | Pass when |
+|---|---|---|
+| W1 | `text hi` | One reply. Then `admin status 923001234567` shows `24h window: khula (... tak)` |
+| W2 | `fail-window`, then `text price?` | Server log shows `reply_window_closed` (stage `status`) and an `OWNER ALERT` "24h window band ho gaya". Chat stays AI: `text hello` gets a normal reply |
+| W3 | `as 923005550001 Ad Test`, `ad fb Is this available?` | Reply sent; `admin status 923005550001` also shows `Free ad window: ... tak` |
+| C1 | After W1–W3: `admin cost` | `Messages`, `Free`, `Billable: 0 | 0`, `Free tier: n/1000`, `Estimated: PKR 0 | PKR 0` |
+| C2 | `admin help` | 9 commands, `cost` listed before `help` |
+
+Automated coverage of the rest (late replies, 131047 on the send call, safety margin, free tier alerts at
+800/1000 with retry, pricing for app-sent messages, Meta's ad window expiry): `tests/integration/phase7.test.ts`.
+Live check on the Meta test number (later): Meta's real `pricing` in status webhooks should appear in
+`message_costs` (`npx tsx scripts/cost-report.ts`).
 
 ## Results — run 1 (2026-11-05, 08:03–08:10 UTC, gemini-3.6-flash)
 
@@ -101,7 +119,7 @@ problems (a health claim not in KNOWLEDGE; return policy misstated). This checks
 4. Open `pending-results.md`. Every AI turn shows its checks, the order draft and the order result.
 5. If a turn shows `LLM API error: Gemini HTTP 429` the quota was not reset yet (or was used up):
    wait and rerun only the failed IDs, e.g. `npx tsx scripts/sample-chats.ts O1,N1`.
-6. Tell Claude: "run the pending tests" (or paste `pending-results.md`). Claude reviews each reply by
-   hand as well, because the automatic language check is a heuristic.
+6. Review each reply in `pending-results.md` by hand as well, because the automatic language check
+   is a heuristic.
 
 To check the script itself without spending quota: `SAMPLE_CHATS_LLM=mock npx tsx scripts/sample-chats.ts B1,O1,N1`.

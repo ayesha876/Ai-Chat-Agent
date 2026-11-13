@@ -2,12 +2,13 @@
  * Parses an owner admin message into a command (pure, unit-tested). The command list is
  * fixed by the owner (README "Owner admin commands"): do not add commands without asking.
  *   ai <number> | take <number> | status <number> | waiting | orders today | pause | resume | help
+ *   cost (Phase 7, approved by the owner 2026-11-09)
  * Case insensitive; extra spaces are ignored; numbers in any format (0300..., 92300..., +92 300-...).
  */
 import { normalizePhone } from './orderExtraction.js';
 
 export type NumberCommand = 'ai' | 'take' | 'status';
-export type PlainCommand = 'waiting' | 'orders_today' | 'pause' | 'resume' | 'help';
+export type PlainCommand = 'waiting' | 'orders_today' | 'pause' | 'resume' | 'cost' | 'help';
 
 export type AdminCommand =
   | { kind: NumberCommand; number: string }
@@ -22,6 +23,7 @@ const PLAIN_COMMANDS: Readonly<Record<string, PlainCommand>> = {
   'orders today': 'orders_today',
   pause: 'pause',
   resume: 'resume',
+  cost: 'cost',
   help: 'help',
 };
 
@@ -66,6 +68,7 @@ export const HELP_TEXT = [
   'orders today - aaj ke orders',
   'pause - AI sab chats mein band',
   'resume - AI dobara on',
+  'cost - aaj aur is mahine ka message kharcha',
   'help - yeh list',
 ].join('\n');
 

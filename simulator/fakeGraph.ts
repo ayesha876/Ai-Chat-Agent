@@ -32,15 +32,18 @@ export interface FakeGraph {
   /**
    * Makes the next N calls fail with this HTTP status (to test retries).
    * `only` limits it to message sends or to read/typing calls; default: any call.
+   * `metaCode` is the Meta error code in the response (default 131000, temporary error;
+   * 131047 = 24h window closed).
    */
-  failNext(times: number, httpStatus: number, only?: CallKind): void;
+  failNext(times: number, httpStatus: number, only?: CallKind, metaCode?: number): void;
   reset(): void;
   close(): Promise<void>;
 }
 
 export async function startFakeGraph(opts: FakeGraphOptions): Promise<FakeGraph> {
   const outbound: OutboundRecord[] = [];
-  let failures: { remaining: number; status: number; only: CallKind } = { remaining: 0, status: 500, only: 'any' };
+  const NO_FAILURES = { remaining: 0, status: 500, only: 'any' as CallKind, code: 131000 };
+  let failures: { remaining: number; status: number; only: CallKind; code: number } = NO_FAILURES;
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -54,7 +57,7 @@ export async function startFakeGraph(opts: FakeGraphOptions): Promise<FakeGraph>
     const kind: CallKind = body.status === 'read' ? 'read_typing' : 'send';
     if (failures.remaining > 0 && (failures.only === 'any' || failures.only === kind)) {
       failures = { ...failures, remaining: failures.remaining - 1 };
-      res.status(failures.status).json({ error: { message: 'Simulated failure', code: 131000 } });
+      res.status(failures.status).json({ error: { message: 'Simulated failure', code: failures.code } });
       return;
     }
 
@@ -82,12 +85,12 @@ export async function startFakeGraph(opts: FakeGraphOptions): Promise<FakeGraph>
 
   return {
     outbound,
-    failNext(times, httpStatus, only = 'any') {
-      failures = { remaining: times, status: httpStatus, only };
+    failNext(times, httpStatus, only = 'any', metaCode = 131000) {
+      failures = { remaining: times, status: httpStatus, only, code: metaCode };
     },
     reset() {
       outbound.length = 0;
-      failures = { remaining: 0, status: 500, only: 'any' };
+      failures = NO_FAILURES;
     },
     close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
   };

@@ -1,8 +1,16 @@
 node_modules/
 coverage/
+dist/
+build/
+logs/
 .env
 .env.*
 !.env.example
 data/*.csv
 *.log
 pending-results.md
+
+# Private business documents and scratch files
+knowledge/*.pdf
+knowledge/products..md
+catalog-results.md

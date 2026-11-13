@@ -1,12 +1,11 @@
 # Business rules. Edit freely; the server reads this file at startup.
 # Phase 1: "entry_points". Phase 2: "agent". Phase 3: "debounce", "no_reply", "order".
-# Phase 4: "handoff_rules", "mode". Later phases add
-# admin commands, cost settings, etc.
+# Phase 4: "handoff_rules", "mode". Phase 5: "admin". Phase 7: "windows", "cost".
 
 entry_points:
-  # How long the Meta free entry point window stays open after a
-  # Click-to-WhatsApp ad message. Meta's docs currently say 72h in some places
-  # and "up to 7 days" in others, so it is configurable. Refined in Phase 7.
+  # Estimated length of the free entry point window after a Click-to-WhatsApp ad message.
+  # Meta says "up to 7 days" (opened by our reply); 72 is the conservative estimate. Since
+  # Phase 7 the real expiry from Meta's status webhook replaces this estimate.
   free_window_hours: 72
 
 agent:
@@ -206,3 +205,23 @@ mode:
 admin:
   # Owner commands (sent from OWNER_ADMIN_NUMBER). "orders today" counts from local midnight here.
   timezone: Asia/Karachi
+
+windows:
+  # Meta only accepts plain (non-template) messages within 24h of the customer's last message.
+  # The AI treats the window as closed this many minutes early, so a reply never lands after it.
+  # Closed -> nothing is sent; the owner is alerted to reply from the WhatsApp Business app.
+  safety_minutes: 5
+
+cost:
+  # Meta: the first 1,000 service messages (replies) per month per business number are free.
+  free_service_messages_per_month: 1000
+  # Alert the owner once per month when this many service messages have been used.
+  alert_at: [800, 1000]
+  currency: PKR
+  # Price per billable message by Meta category, in the currency above. Empty = not set yet:
+  # the cost report then says "rate not set" instead of an amount. Fill in from Meta's rate card.
+  rates:
+    service:
+    marketing:
+    utility:
+    authentication:

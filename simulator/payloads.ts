@@ -29,6 +29,7 @@ export interface ReferralInput {
 export interface PricingInput {
   billable: boolean;
   pricing_model: 'PMP';
+  /** service, marketing, utility, authentication, referral_conversion, ... */
   category: string;
   type: 'regular' | 'free_customer_service' | 'free_entry_point';
 }
@@ -142,10 +143,32 @@ export function ownerEcho(ids: BusinessIds, m: { to: string; body: string; wamid
 }
 
 /** Delivery status for a message we sent. Pricing is only attached to one status per message. */
+/** Meta's conversation object on a status (free entry point ad chats). */
+export interface ConversationInput {
+  id: string;
+  expiresAt?: Date;
+  originType: string;
+}
+
+const FAILED_TITLES: Record<number, string> = {
+  131047: 'Re-engagement message',
+  131049: 'This message was not delivered to maintain healthy ecosystem engagement.',
+};
+
 export function statusUpdate(
   ids: BusinessIds,
-  s: { wamid: string; status: 'sent' | 'delivered' | 'read' | 'failed'; recipient: string; pricing?: PricingInput },
+  s: {
+    wamid: string;
+    status: 'sent' | 'delivered' | 'read' | 'failed';
+    recipient: string;
+    pricing?: PricingInput;
+    conversation?: ConversationInput;
+    /** Meta error code for a failed status (default 131049). */
+    errorCode?: number;
+  },
 ): object {
+  const errorCode = s.errorCode ?? 131049;
+  const title = FAILED_TITLES[errorCode] ?? 'Message failed to send';
   return envelope(ids, 'messages', {
     statuses: [
       {
@@ -153,14 +176,25 @@ export function statusUpdate(
         status: s.status,
         timestamp: unixNow(),
         recipient_id: s.recipient,
+        ...(s.conversation
+          ? {
+              conversation: {
+                id: s.conversation.id,
+                ...(s.conversation.expiresAt
+                  ? { expiration_timestamp: String(Math.floor(s.conversation.expiresAt.getTime() / 1000)) }
+                  : {}),
+                origin: { type: s.conversation.originType },
+              },
+            }
+          : {}),
         ...(s.pricing ? { pricing: s.pricing } : {}),
         ...(s.status === 'failed'
           ? {
               errors: [
                 {
-                  code: 131049,
-                  title: 'This message was not delivered to maintain healthy ecosystem engagement.',
-                  message: 'This message was not delivered to maintain healthy ecosystem engagement.',
+                  code: errorCode,
+                  title,
+                  message: title,
                   error_data: { details: 'Simulated failure' },
                   href: 'https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes/',
                 },

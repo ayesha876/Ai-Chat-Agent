@@ -19,11 +19,11 @@ import type {
   HistoryEvent,
   InboundEvent,
   OwnerEchoEvent,
-  StatusEvent,
 } from '../webhook/types.js';
 import { handleAdminMessage } from './admin.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
 import { isInFlight } from './inflight.js';
+import { handleStatus } from './statusEvents.js';
 
 const HOUR_MS = 3_600_000;
 
@@ -137,13 +137,6 @@ async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
   }
 }
 
-async function handleStatus(e: StatusEvent): Promise<void> {
-  const matched = await messages.applyStatus(e.wamid, e.status, e.pricing);
-  if (!matched) {
-    await logEvent('status_unmatched', null, { wamid: e.wamid, status: e.status });
-  }
-}
-
 async function handleHistory(e: HistoryEvent): Promise<void> {
   let stored = 0;
   // Each insert is idempotent on wamid, so a retried chunk is safe without a transaction.
@@ -176,7 +169,7 @@ export async function handleEvent(adapters: Adapters, e: InboundEvent): Promise<
     case 'owner_echo':
       return handleOwnerEcho(e);
     case 'status':
-      return handleStatus(e);
+      return handleStatus(adapters, e);
     case 'history':
       return handleHistory(e);
     case 'history_error':

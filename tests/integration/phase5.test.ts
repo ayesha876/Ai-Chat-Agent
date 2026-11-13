@@ -216,7 +216,8 @@ describe('status / waiting / orders today', () => {
     const lines = reply.split('\n');
     expect(lines[0]).toBe(`Hina (${waId}): AI`);
     expect(lines[1]).toBe('Order: koi nahi');
-    expect(lines.slice(2)).toEqual([
+    expect(lines[2]).toMatch(/^24h window: khula \(\d{2} \w{3}, \d{2}:\d{2} tak\)$/); // Phase 7
+    expect(lines.slice(3)).toEqual([
       'Last 3:',
       'AI: Ji, bataiye.',
       'Customer: Lahore delivery kitne din?',

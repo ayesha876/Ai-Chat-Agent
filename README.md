@@ -1,139 +1,231 @@
-# WhatsApp Sales Agent
+# AI Chat Agent (WhatsApp Sales Agent)
 
-WhatsApp sales assistant on the Meta Cloud API (coexistence mode) with invisible owner takeover.
-Built in phases; each phase ends with a test gate. **Current: Phase 6** (orders to the sheet).
-Phase 1: webhooks, storage, takeover (approved). Phase 2: Gemini replies (provisionally approved). Phase 3: debounce, no-reply, orders. Phase 4: rule engine, mode switching, echo takeover, race guards (awaiting test gate). Phase 5: owner admin commands. Live-test status: `PENDING_TESTS.md`.
+AI Chat Agent is a WhatsApp sales assistant for e-commerce stores that get their leads from Facebook,
+Instagram and TikTok ads. It answers customers on the store's WhatsApp number in the same language and
+script they write in (English, Roman Urdu, Urdu script, or a mix), answers product questions from a
+catalogue file, and collects orders (name, phone, city, address, product, quantity) into an order sheet.
+The owner can take over any chat at any time just by replying from the WhatsApp Business app: the AI
+steps back silently and the customer never sees a switch. It is built to keep Meta and LLM costs low:
+it batches bursts of messages into one reply, skips replies that are not needed, and tracks Meta's
+free message windows.
 
-## Setup (Windows, Node 22+)
+## Features
 
-1. `npm install`
-2. Create a free Supabase project → **Connect** → copy the **Session pooler** URI.
-3. `copy .env.example .env` and set `DATABASE_URL` (other values can stay as-is for the simulator).
-4. `npm run migrate` — creates tables in the `public` schema.
+- **Multilingual replies** in English, Roman Urdu, Urdu script and mixed messages, matching the customer's tone and length.
+- **Product answers** from `knowledge/products.md` (prices, sizes, delivery, COD and return policy).
+- **Order capture across turns**: fields are collected over several messages, the phone is normalized, missing fields are flagged to the owner, and completed orders are written to a CSV order sheet.
+- **Invisible owner takeover**: when the owner types in the WhatsApp Business app (Meta coexistence mode), the chat switches to the owner and any pending AI reply is cancelled. Chats return to the AI after a quiet period (configurable).
+- **Handoff rules** (`rules.yaml`): requests for a person, refunds, complaints and wholesale go straight to the owner with a short holding reply, without an LLM call.
+- **Owner admin commands** sent from the owner's own WhatsApp number (see below).
+- **Owner alerts** for handoffs, incomplete orders, failed deliveries, closed 24h windows and free tier limits.
+- **Reliable by design**: webhook signature check, duplicate webhook protection, reply jobs that survive restarts, race guards before every send, and an order outbox so no order is lost.
+- **Simulator**: a local CLI and fake Meta Graph API to test full conversations with no Meta account.
 
-## Run
+## Architecture
 
-| What | Command |
+```
+Meta WhatsApp Cloud API
+        |  webhook (signed)
+        v
+  Express server (src/app.ts)
+        |-- webhook/   verify signature, parse and sanitize Meta payloads
+        |-- core/      inbound handling, rule engine, modes, debounce, reply worker,
+        |              AI agent, order extraction, admin commands, windows and costs
+        |-- adapters/  messaging (Graph API / simulator), LLM (Gemini / mock),
+        |              sheets (CSV), alerts (console)
+        |-- db/        PostgreSQL pool, migrations, repositories
+        v
+  Supabase PostgreSQL           Order sheet (CSV)
+```
+
+Flow: a customer message is stored and a reply job is scheduled in the same transaction. The reply worker
+waits until the customer is quiet, checks rules, mode and the 24h window, calls the LLM once for the whole
+turn, validates its JSON output, sends one reply, and saves any completed order to the outbox. A separate
+loop writes outbox orders to the sheet.
+
+### Folder structure
+
+```
+src/
+  server.ts          entry point (HTTP server, reply worker, sheet writer)
+  app.ts             Express app: /health and /webhook routes
+  config/            env validation (env.ts) and rules.yaml loader (rules.ts)
+  webhook/           signature check, payload parsing, sanitizing
+  core/              business logic (agent, reply, replyWorker, ruleEngine, mode,
+                     admin, orders, sheetWriter, windows, costs, ...)
+  adapters/          messaging, llm, sheets, alerts
+  db/                pool, migrate.ts, migrations/*.sql, repos/
+simulator/           CLI, fake Graph API and Meta-format payload builders
+prompts/             sales_agent.md (system prompt)
+knowledge/           products.md (store catalogue, inserted into the prompt)
+scripts/             db-check, sample-chats, cost-report
+tests/               unit/ (no DB) and integration/ (isolated "test" schema)
+rules.yaml           editable business rules
+```
+
+## Tech stack
+
+- Node.js 22+, TypeScript (run directly with `tsx`)
+- Express 5
+- PostgreSQL on Supabase (`pg`)
+- Meta WhatsApp Cloud API (Graph API)
+- Google Gemini as the LLM provider (`LLM_PROVIDER=free`); a mock provider for tests
+- Zod (config validation), YAML (rules), Pino (logging)
+- Vitest and Supertest (tests)
+
+## Setup
+
+### Requirements
+
+- Node.js 22 or newer
+- A free Supabase project (PostgreSQL)
+- A Google AI Studio API key (only for real AI replies; the mock provider needs none)
+- A Meta developer app with WhatsApp (only for real WhatsApp; the simulator needs none)
+
+### Install
+
+```
+npm install
+```
+
+### Environment variables
+
+Copy `.env.example` to `.env` and fill in the values. Every variable is listed there with a one-line comment.
+
+```
+cp .env.example .env        # Windows: copy .env.example .env
+```
+
+Variables: `NODE_ENV`, `PORT`, `LOG_LEVEL`, `MESSAGING_PROVIDER`, `LLM_PROVIDER`, `GEMINI_API_KEY`,
+`GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `BRAND_NAME`, `SHEETS_PROVIDER`, `ORDERS_CSV_PATH`,
+`ALERT_PROVIDER`, `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_CA_CERT`, `DB_SCHEMA`, `META_APP_SECRET`,
+`META_VERIFY_TOKEN`, `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_WABA_ID`, `META_BUSINESS_NUMBER`,
+`META_GRAPH_VERSION`, `SIMULATOR_GRAPH_PORT`, `SIMULATOR_GRAPH_URL`, `SIMULATOR_WEBHOOK_URL`,
+`OWNER_ADMIN_NUMBER`.
+
+For the simulator, the `META_*` values can be any test values (for example digits for the IDs and any
+8+ character secret). The config is validated at startup and the server stops with a clear message if
+something is missing.
+
+### Database and migrations
+
+1. In Supabase, open **Connect** and copy the **Session pooler** connection string into `DATABASE_URL`.
+2. Run the migrations (safe to run again; each migration is applied once):
+
+```
+npm run migrate
+```
+
+3. Optional connection check: `npx tsx scripts/db-check.ts`
+
+### Run
+
+```
+npm run dev      # development, auto reload
+npm start        # normal start
+```
+
+The server listens on `PORT` (default 3000) and exposes `GET /health` and `GET/POST /webhook`.
+
+### Simulator
+
+Start the server, then in a second terminal:
+
+```
+npm run sim
+```
+
+Type `help` to see the simulator commands (send text, switch customer, simulate ad clicks, owner echo,
+admin commands, failed deliveries).
+
+### Tests
+
+```
+npm test                    # all tests (integration tests use an isolated "test" schema)
+npm run test:unit           # unit tests only, no database needed
+npm run test:integration    # integration tests (needs DATABASE_URL)
+npm run test:coverage       # coverage report
+npm run typecheck           # TypeScript check
+```
+
+## Configuration files
+
+| File | What it controls |
 |---|---|
-| Server (auto-reload) | `npm run dev` |
-| Simulator (2nd terminal) | `npm run sim` → type `help` |
-| All tests | `npm test` (integration tests use an isolated `test` schema) |
-| Unit tests only (no DB) | `npm run test:unit` |
-| Coverage | `npm run test:coverage` |
-| Type check | `npm run typecheck` |
-| DB connection check | `npx tsx scripts/db-check.ts` |
-| Live sample chats (real Gemini, `test` schema) | `npx tsx scripts/sample-chats.ts [IDs]` — see `PENDING_TESTS.md` |
+| `prompts/sales_agent.md` | The AI's system prompt: language matching, style, honesty, order collection and the JSON output format. `[BRAND]` is replaced with `BRAND_NAME` and the catalogue line with `knowledge/products.md`. |
+| `knowledge/products.md` | The store catalogue the AI answers from: products, codes, sizes, prices, delivery, COD and return policy. HTML comments are stripped before it reaches the AI. |
+| `rules.yaml` | Business rules: ad entry points, agent history and reply delay, debounce timing, no-reply phrases, required order fields, handoff rules and holding replies, auto-return timing, admin timezone, 24h window safety margin, cost tracking rates and free tier alerts. |
 
-## Adapter switches (`.env`)
+Restart the server after editing any of these files.
 
-| Variable | Values | Status |
-|---|---|---|
-| `MESSAGING_PROVIDER` | `simulator` \| `meta_test` \| `meta_live` | all three (same Graph client, different URL) |
-| `LLM_PROVIDER` | `mock` \| `free` \| `claude` | `mock` (fixed reply, tests) and `free` (Gemini, needs `GEMINI_API_KEY`) |
-| `SHEETS_PROVIDER` | `csv` \| `google_sheets` | `csv` (Phase 6); `google_sheets` in Phase 9 |
-| `ALERT_PROVIDER` | `console` \| `telegram` \| `whatsapp` | `console` |
+## Owner admin commands
 
-## AI agent (Phase 2)
-
-- **Prompt:** `prompts/sales_agent.md` is used exactly as written. At load time only, `[BRAND]` becomes `BRAND_NAME` (.env, default "Test Store") and the `[loaded from knowledge/products.md]` line becomes the contents of `knowledge/products.md` (HTML `<!-- comments -->` are stripped, so notes there never reach the AI).
-- **Knowledge:** `knowledge/products.md` currently holds **DUMMY** products. Replace it with real client data.
-- Both files are read once at startup: **restart the server after editing them**.
-- **Model:** `GEMINI_MODEL` (default `gemini-3.6-flash`). Temporary Gemini errors (429 / 5xx "high demand") are retried 3 times.
-- **Output:** JSON `{reply, action, handoff_reason, order}` is validated. Invalid → one retry → still invalid → **silent handoff** (nothing is sent; chat switches to the owner; owner alert).
-- `action: handoff` → the holding reply is sent, then the chat switches to the owner. `order_complete` → saved to the `orders` table with the confirmation, then written to the order sheet (Phase 6).
-- **History:** last `agent.history_messages` (20) messages: customer, AI and owner.
-- **Typing:** read receipt + typing indicator first, then a human-like pause (`agent.reply_delay` in `rules.yaml`; 0 when `NODE_ENV=test`).
-
-## Conversation flow (Phase 3)
-
-- **Debounce:** each customer message schedules (or pushes back) one reply job in the `reply_jobs` table, in the same transaction that stores the message. The reply waits until the customer is quiet for `debounce.quiet_seconds` (4s), but never longer than `debounce.max_wait_seconds` (15s) after the first message. A worker in the server polls every second. Jobs survive restarts.
-- **One reply per turn:** a burst gets one reply that sees every message. If the customer writes again while a reply is being generated, that reply is dropped (`reply_superseded`) and one new reply covers everything. A claim token stops a slow worker from sending after its lease expired.
-- **No reply needed:** a turn made only of closers from `no_reply.phrases` ("ok", "thanks", "شکریہ"…), friendly emoji or a sticker gets a read receipt only, with no LLM call. Always replied to: when our last message contained a question, when an order is being collected, when the text has "?", or for unfriendly emoji.
-- **Orders:** fields are collected across turns into `conversations.order_draft`. The AI's `order` fields win. Phone, city and quantity typed by the customer fill gaps. The phone is normalized to `92XXXXXXXXXX`, falling back to the WhatsApp number. On `order_complete` the required fields (`order.required_fields`) are checked: complete → `order_complete` event, draft cleared; missing → `order_incomplete` + owner alert. Drafts expire after `order.draft_expiry_hours` (72h).
-- After pulling Phase 3, run `npm run migrate` once (adds migration 002).
-
-## Rules, modes and owner takeover (Phase 4)
-
-- **Handoff rules** (`handoff_rules` in `rules.yaml`): checked on every customer turn *before* the AI, with no LLM call. Rules cover asking for a person, refund, complaint/fraud and wholesale. A whole-word phrase match sends the short holding reply in the customer's script (English / Roman Urdu / Urdu), hands the chat to the owner (`mode_reason = rule:<name>`) and alerts them. An empty holding reply means a silent handoff. "Are you a human?" is deliberately not a rule: the AI answers it honestly.
-- **Modes** (`core/mode.ts`): `ai` or `human`. Every switch is one conditional UPDATE, so concurrent events can't flip a chat the wrong way.
-  - **To owner:** owner echo, a rule, the AI's `handoff`, or an AI failure.
-  - **Back to AI:** auto-return once the owner has been quiet for `mode.auto_return_minutes` (60, 0 = off). The AI then answers anything the owner left unanswered. Rule/AI handoffs the owner never replied to stay with the owner unless `auto_return_unanswered_handoffs: true`. Owner commands (`ai` / `take`, Phase 5) switch modes by hand. Default 60 minutes approved by the owner (2026-11-06; the original plan had auto-return off).
-- **Echo takeover:** when the owner types in the WhatsApp Business app, the chat switches to `human` **and** the AI reply waiting in the debounce window is cancelled, in the same transaction.
-- **Race guards:**
-  - **Before sending:** mode and "still the newest turn" are re-checked right before every send.
-  - **Own-message echo:** an echo of an AI message still being sent (wamid not stored yet) is recognised as ours, not as a takeover.
-  - **Overlap:** if the owner types during the send itself, both messages go out, the owner keeps the chat, and `reply_overlapped_owner` is logged.
-
-## Owner admin commands (Phase 5)
-
-**Plan (approved command list; no other commands without the owner's OK).** Commands are sent from
-`OWNER_ADMIN_NUMBER` to the business number. Case insensitive; phone numbers in any format
-(`0300...`, `92300...`, `+92 300-...`).
+Sent from `OWNER_ADMIN_NUMBER` to the business number. Not case sensitive; numbers can be in any format
+(`0300...`, `92300...`, `+92 300-...`). Admin messages never reach the AI or any customer.
 
 | Command | What it does |
 |---|---|
-| `ai <number>` | return that chat to AI mode |
-| `take <number>` | force that chat to owner mode |
-| `status <number>` | mode, order status, last 3 messages |
-| `waiting` | list chats currently in owner mode, oldest first, with handoff reason |
-| `orders today` | today's order count and total |
-| `pause` | stop AI replies for ALL chats (owner handles everything) |
-| `resume` | turn AI back on for all chats |
-| `help` | show this command list |
+| `ai <number>` | Return that chat to AI mode |
+| `take <number>` | Force that chat to owner mode (never auto-returned) |
+| `status <number>` | Mode, order status, last 3 messages, 24h window and free ad window |
+| `waiting` | Chats currently with the owner, oldest first, with the handoff reason |
+| `orders today` | Today's order count and total pieces |
+| `pause` | Stop AI replies for all chats |
+| `resume` | Turn AI replies back on for all chats |
+| `cost` | Today's and this month's messages: free vs. billable, free tier used, estimated cost |
+| `help` | Show the command list |
 
-Rules:
-- Admin messages never go to the AI and never reach any customer.
-- Each command gets one short reply (one confirmation line; `status`, `waiting` and `help` are one short message).
-- Unknown command → `Command samajh nahi aayi. help likhein.`
+## Cost saving features
 
-How it works (`core/admin.ts`, `core/adminCommands.ts`):
-- Every command is recorded by wamid in `admin_commands` in the same transaction as its effect, so a Meta retry never runs it twice. The confirmation is sent after commit; a failed send is logged (`admin_reply_failed`), the command still stands.
-- `ai <number>`: chat → AI (`mode_reason = owner_command`); a customer message nobody answered gets an AI reply (normal debounce), like auto-return.
-- `take <number>`: chat → owner (`mode_reason = owner_command`) and any pending AI reply is cancelled. These chats are **never** auto-returned; only `ai <number>` gives them back.
-- `pause` / `resume`: one flag in `bot_settings` (survives restarts). While paused, customer messages are stored and queued but no reply job runs; a reply already being generated is held, not sent. On `resume` the held replies go out (each chat still re-checks its mode, so chats the owner answered meanwhile stay silent). Owner echo takeover still works while paused.
-- Known window (same as the owner typing mid-send, Phase 4): pause and take are checked right before each send. A reply whose send call has already started (well under a second) still goes out.
-- `orders today`: completed orders (`orders` table) since midnight in `admin.timezone` (rules.yaml). "Total" is the number of pieces: orders do not carry a price yet.
-- Non-text messages from the admin number (photo, reaction, ...) are logged and ignored.
-- After pulling Phase 5, run `npm run migrate` once (adds migration 003).
+- **Debounce**: a burst of messages waits until the customer is quiet (4s by default, never more than 15s) and gets one reply.
+- **One reply per turn**: if the customer writes again while a reply is being generated, that reply is dropped and one new reply covers everything. One LLM call per turn.
+- **No-reply detection**: closers like "ok", "thanks", "شکریہ", friendly emoji or stickers get a read receipt only, with no LLM call and no message sent.
+- **Rule-based handoffs** are matched without an LLM call.
+- **Free entry point tracking**: chats from Click-to-WhatsApp ads open a free window; its real expiry is read from Meta's status webhooks.
+- **24h window guard**: nothing is sent outside the customer service window, so no failed or unexpected paid sends.
+- **Cost records and alerts**: every message's pricing from Meta is stored; the owner is alerted at 800 and 1000 free service messages per month (configurable).
 
-## Real round trip on the Meta test number (meta_test)
+## Deployment
 
-1. developers.facebook.com → your app → WhatsApp → **API Setup**: note the test number's *Phone number ID*, *WABA ID*, a temporary *access token*, and add your own phone as a recipient.
-2. App settings → Basic → copy **App secret**.
-3. In `.env`: `MESSAGING_PROVIDER=meta_test`, and set `META_ACCESS_TOKEN`, `META_APP_SECRET`, `META_PHONE_NUMBER_ID`, `META_WABA_ID`, `META_BUSINESS_NUMBER` (test number digits), and choose a `META_VERIFY_TOKEN`.
-4. `npm run dev`, then in another terminal: `ngrok http --url=<your-free-static-domain>.ngrok-free.app 3000`
-5. WhatsApp → Configuration → Webhook: callback `https://<domain>.ngrok-free.app/webhook`, verify token = `META_VERIFY_TOKEN` → **Verify and save** → subscribe to the `messages` field.
-6. From your phone, send any message to the test number → you receive the AI reply (or the fixed test reply with `LLM_PROVIDER=mock`).
+### Render (now)
 
-## Orders to the sheet (Phase 6)
+Create a **Web Service** from this repository.
 
-**Plan (proposed by Claude from the existing `OrderRow` interface and the Phase 3 gap note; the owner can correct it).**
+| Setting | Value |
+|---|---|
+| Runtime | Node (22 or newer) |
+| Build Command | `npm ci --include=dev` |
+| Start Command | `npm run migrate && npm start` |
+| Health Check Path | `/health` |
 
-- [x] **`orders` table (outbox).** Every completed order becomes one `orders` row (status `pending`), written in the **same transaction** that stores the AI's sent confirmation. Either both are saved or neither, so the "order lost between reply and save" gap is closed: a replayed job can no longer see the turn as answered while the order is missing.
-- [x] **Sheet writer.** A background loop (same process as the reply worker) appends `pending` rows to the sheet, oldest first, and marks them `written`. A failure is retried with a growing delay; after 5 failures the row becomes `failed` and the owner is alerted with the order details (never lost silently).
-- [x] **No duplicate sheet rows.** Each row carries the order id; the writer skips an id that is already in the sheet (covers a crash between "appended" and "marked written").
-- [x] **CSV provider** (`SHEETS_PROVIDER=csv`, file `ORDERS_CSV_PATH`, default `data/orders.csv`, git-ignored). Columns: `order_id, date, name, phone, city, address, product, quantity, source, ad_id, handled_by`. Date/time in `admin.timezone`. Opens in Excel / Google Sheets. Cells starting with `= + - @` are prefixed with `'` so customer text can never run as a spreadsheet formula. `google_sheets` comes in Phase 9 (fails at startup with a clear message until then).
-- [x] **`orders today`** reads from the `orders` table (count + total pieces; same reply text as Phase 5).
-- [x] **Incomplete orders** (`order_incomplete`) stay as they are: not written to the sheet, owner alerted.
-- Code: `core/orders.ts` (plan → save in the reply's transaction → notify), `core/sheetWriter.ts`, `adapters/sheets/csv.ts`, migration 004 (run `npm run migrate` once after pulling).
-- Not in Phase 6: prices / rupee totals (orders do not carry a price), orders the owner takes by hand (`handled_by` is `ai` for now), Google Sheets API.
+- Add the variables from `.env.example` in **Environment**. Render sets `PORT` itself.
+- With `NODE_ENV=production`, `DATABASE_CA_CERT` is required: upload Supabase's CA certificate as a Render **Secret File** and set `DATABASE_CA_CERT` to its path (for example `/etc/secrets/supabase-ca.crt`).
+- `--include=dev` is needed because the app runs TypeScript through `tsx`, which is a dev dependency.
+- In Meta's WhatsApp configuration, set the webhook URL to `https://<your-service>.onrender.com/webhook` with your `META_VERIFY_TOKEN` and subscribe to the `messages` field.
+- The CSV order sheet is stored on the service's disk; use a Render persistent disk (or the planned Google Sheets provider) to keep it across deploys.
 
-## Phase 9 go-live checklist
+### VPS (later)
 
-Items deferred until go-live. Do not skip any before switching to `meta_live`.
+Same commands on any Linux server with Node 22+: `npm ci --include=dev`, `npm run migrate`, then run
+`npm start` under a process manager (for example PM2 or systemd) behind a reverse proxy with HTTPS.
 
-- [ ] **`DATABASE_CA_CERT`**: download Supabase's CA certificate (Database settings → SSL), save it outside the repo, and set its path in `.env`. Without it the DB connection is encrypted but the server certificate is not verified; the app refuses to start with `NODE_ENV=production` until it is set.
-- [ ] **`knowledge/products.md`**: replace the DUMMY products with the real client catalogue, prices, delivery, COD and return policy.
-- [ ] **`BRAND_NAME`**: set the real brand name in `.env`.
+## Project status
 
-## Layout
+| Phase | Status |
+|---|---|
+| 0. Project setup | Done |
+| 1. Webhooks, storage, owner takeover | Done, approved |
+| 2. AI replies (Gemini) | Done, provisionally approved |
+| 3. Debounce, one reply per turn, no-reply detection, order extraction | Done, live tests partly run |
+| 4. Rule engine, mode switching, echo takeover, race guards | Done, awaiting test gate |
+| 5. Owner admin commands | Done, awaiting test gate |
+| 6. Orders to the sheet (outbox + CSV) | Done, awaiting test gate |
+| 7. Message windows and costs | Built, awaiting test gate |
+| 8. To be specified | Pending |
+| 9. Go live: Google Sheets, more LLM providers, real catalogue, CA certificate | Pending |
 
-```
-src/        server, webhook (signature, parse), adapters, core logic, db (pool, migrations, repos)
-simulator/  CLI + fake Graph API + Meta-format payload builders
-prompts/    system prompt (sales_agent.md, used word for word)
-knowledge/  products.md (inserted into the prompt)
-scripts/    db-check, sample-chats
-tests/      unit/ (no DB) and integration/ (Supabase "test" schema)
-rules.yaml  editable business rules
-```
+Live test details are in `PENDING_TESTS.md`.
+
+## License
+
+All rights reserved.

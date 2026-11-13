@@ -35,6 +35,7 @@ describe('parseAdminCommand: the approved command list', () => {
     ['pause', { kind: 'pause' }],
     ['resume', { kind: 'resume' }],
     ['help', { kind: 'help' }],
+    ['cost', { kind: 'cost' }],
   ])('%j', (text, expected) => {
     expect(parseAdminCommand(text)).toEqual(expected);
   });
@@ -44,6 +45,7 @@ describe('parseAdminCommand: the approved command list', () => {
     expect(parseAdminCommand('Orders   TODAY')).toEqual({ kind: 'orders_today' });
     expect(parseAdminCommand('PAUSE\n')).toEqual({ kind: 'pause' });
     expect(parseAdminCommand('Help')).toEqual({ kind: 'help' });
+    expect(parseAdminCommand(' COST ')).toEqual({ kind: 'cost' });
   });
 
   it('a number command with a missing or unreadable number', () => {
@@ -61,12 +63,13 @@ describe('parseAdminCommand: the approved command list', () => {
     ['aistatus 03001234567'],
     ['stop'],
     ['help me'],
+    ['cost today'],
     [''],
   ])('anything else is unknown: %j', (text) => {
     expect(parseAdminCommand(text)).toEqual({ kind: 'unknown' });
   });
 
-  it('help lists exactly the 8 approved commands; unknown reply is the approved text', () => {
+  it('help lists exactly the 9 approved commands (cost: Phase 7); unknown reply is the approved text', () => {
     const commands = HELP_TEXT.split('\n').slice(1).map((l) => l.split(' - ')[0]);
     expect(commands).toEqual([
       'ai <number>',
@@ -76,6 +79,7 @@ describe('parseAdminCommand: the approved command list', () => {
       'orders today',
       'pause',
       'resume',
+      'cost',
       'help',
     ]);
     expect(UNKNOWN_REPLY).toBe('Command samajh nahi aayi. help likhein.');

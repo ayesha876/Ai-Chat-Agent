@@ -69,6 +69,18 @@ const rulesSchema = z.object({
   admin: z.object({
     timezone: z.string().refine(isTimeZone, 'IANA time zone like Asia/Karachi'),
   }),
+  windows: z.object({
+    safety_minutes: z.number().int().min(0).max(120),
+  }),
+  cost: z
+    .object({
+      free_service_messages_per_month: z.number().int().min(0).max(1_000_000),
+      alert_at: z.array(z.number().int().positive()).max(10),
+      currency: z.string().trim().min(1).max(10),
+      // Per billable message, by Meta category. Empty (null) = not set: the report says so.
+      rates: z.record(z.string().regex(/^[a-z_]+$/), z.number().nonnegative().nullable()).default({}),
+    })
+    .refine((c) => new Set(c.alert_at).size === c.alert_at.length, 'alert_at values must be unique'),
 });
 
 export type Rules = z.infer<typeof rulesSchema>;

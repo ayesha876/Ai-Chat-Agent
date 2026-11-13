@@ -96,29 +96,46 @@ export async function lastUnansweredCustomerWamid(conversationId: number, db: Db
   return rows[0]?.wamid ?? null;
 }
 
+export interface AppliedStatus {
+  conversationId: number;
+  sender: Sender;
+  /** True only the first time this message is reported failed (alert once). */
+  becameFailed: boolean;
+}
+
 /**
  * Status ordering so a late "delivered" never overwrites "read".
  * "failed" always wins; pricing is kept from whichever status carried it.
+ * Returns the message it applied to, or null if this wamid is not stored (yet).
  */
 export async function applyStatus(
   wamid: string,
   status: string,
   pricing: Pricing | undefined,
   db: Db = pool,
-): Promise<boolean> {
-  const { rowCount } = await db.query(
-    `UPDATE messages SET
+): Promise<AppliedStatus | null> {
+  const { rows } = await db.query<{ conversation_id: string; sender: Sender; old_status: string | null; new_status: string | null }>(
+    `WITH old AS (SELECT id, delivery_status AS old_status FROM messages WHERE wamid = $1 FOR UPDATE)
+     UPDATE messages m SET
        delivery_status = CASE
          WHEN $2::text = 'failed' THEN 'failed'
-         WHEN delivery_status = 'failed' THEN delivery_status
-         WHEN COALESCE(array_position(ARRAY['sent','delivered','read','played'], delivery_status), 0)
+         WHEN m.delivery_status = 'failed' THEN m.delivery_status
+         WHEN COALESCE(array_position(ARRAY['sent','delivered','read','played'], m.delivery_status), 0)
               >= COALESCE(array_position(ARRAY['sent','delivered','read','played'], $2::text), 0)
-           THEN delivery_status
+           THEN m.delivery_status
          ELSE $2::text
        END,
-       pricing = COALESCE($3::jsonb, pricing)
-     WHERE wamid = $1`,
+       pricing = COALESCE($3::jsonb, m.pricing)
+     FROM old
+     WHERE m.id = old.id
+     RETURNING m.conversation_id, m.sender, old.old_status, m.delivery_status AS new_status`,
     [wamid, status, pricing ?? null],
   );
-  return (rowCount ?? 0) > 0;
+  const r = rows[0];
+  if (!r) return null;
+  return {
+    conversationId: Number(r.conversation_id),
+    sender: r.sender,
+    becameFailed: r.new_status === 'failed' && r.old_status !== 'failed',
+  };
 }

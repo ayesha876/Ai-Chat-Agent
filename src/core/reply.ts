@@ -3,7 +3,7 @@
  *   no-reply check ("ok"/"thanks" -> read only)
  *   -> handoff rules (rules.yaml; match -> canned holding reply + owner, no LLM call)
  *   -> read receipt + typing -> last N messages -> LLM (validated JSON, 1 retry)
- *   -> order plan -> human-like pause -> race guards -> send ONE message
+ *   -> order plan -> human-like pause -> race guards (incl. 24h window, Phase 7) -> send ONE message
  *   -> store message + order in ONE transaction -> owner alerts / handoff.
  * While the owner has paused the AI ("pause" command) nothing is sent: the turn is held and
  * the job runs again after "resume".
@@ -16,6 +16,7 @@
  *    handoff/order action, and audit logging on failure paths never blocks the owner alert.
  */
 import type { Adapters } from '../adapters/index.js';
+import { GraphApiError } from '../adapters/messaging/graphClient.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -34,13 +35,18 @@ import { beginSend } from './inflight.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
+import { notifyWindowClosed } from './ownerNotices.js';
 import { systemPrompt } from './prompt.js';
 import { type RuleMatch, matchHandoffRule } from './ruleEngine.js';
+import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** 'paused': the owner paused the AI ("pause"); the job is kept and runs after "resume". */
-export type ReplyOutcome = 'sent' | 'no_reply' | 'dropped' | 'superseded' | 'handed_off' | 'paused';
+/**
+ * 'paused': the owner paused the AI ("pause"); the job is kept and runs after "resume".
+ * 'window_closed': the customer's 24h window closed (Phase 7): nothing sent, owner alerted, chat stays AI.
+ */
+export type ReplyOutcome = 'sent' | 'no_reply' | 'dropped' | 'superseded' | 'handed_off' | 'paused' | 'window_closed';
 
 export interface ReplyOptions {
   /**
@@ -114,17 +120,37 @@ async function heldByPause(conversationId: number, replyToWamid: string, stage: 
   return true;
 }
 
-async function stopBeforeSend(conversationId: number, replyToWamid: string, opts: ReplyOptions): Promise<ReplyOutcome | null> {
-  if (await heldByPause(conversationId, replyToWamid, 'before_send')) return 'paused';
+/**
+ * Meta only accepts our plain messages inside the customer's 24h window (Phase 7). Closed ->
+ * log it and tell the owner; the chat stays with the AI. True if closed.
+ */
+async function windowClosed(
+  adapters: Adapters,
+  conversationId: number,
+  replyToWamid: string,
+  stage: string,
+  lastCustomerText: string,
+): Promise<boolean> {
+  const c = await conversations.findById(conversationId);
+  if (!c || isServiceWindowOpen(c.serviceWindowExpiresAt, new Date(), rules.windows.safety_minutes)) return false;
+  await safeLog('reply_window_closed', conversationId, { stage, replyToWamid, windowExpiredAt: c.serviceWindowExpiresAt });
+  await notifyWindowClosed(adapters, c, lastCustomerText);
+  return true;
+}
+
+async function stopBeforeSend(adapters: Adapters, d: Delivery, opts: ReplyOptions): Promise<ReplyOutcome | null> {
+  const { convo, replyToWamid } = d;
+  if (await heldByPause(convo.id, replyToWamid, 'before_send')) return 'paused';
   // Race guard: the owner may have taken over while we were generating. Re-check right before sending.
-  if (await isOwnerHandling(conversationId)) {
-    await safeLog('reply_dropped', conversationId, { reason: 'mode_is_human', stage: 'before_send', replyToWamid });
+  if (await isOwnerHandling(convo.id)) {
+    await safeLog('reply_dropped', convo.id, { reason: 'mode_is_human', stage: 'before_send', replyToWamid });
     return 'dropped';
   }
   if (opts.isCurrent && !(await opts.isCurrent())) {
-    await safeLog('reply_superseded', conversationId, { replyToWamid });
+    await safeLog('reply_superseded', convo.id, { replyToWamid });
     return 'superseded';
   }
+  if (await windowClosed(adapters, convo.id, replyToWamid, 'before_send', d.lastCustomerText)) return 'window_closed';
   return null;
 }
 
@@ -174,6 +200,22 @@ interface Delivery {
 }
 
 /**
+ * The send call failed. Meta's 131047 means the 24h window closed (our clock can lag Meta's):
+ * same as the window check, the chat stays AI and the owner is told. Anything else -> handoff.
+ */
+async function onSendError(adapters: Adapters, d: Delivery, err: unknown): Promise<ReplyOutcome> {
+  const { convo } = d;
+  if (err instanceof GraphApiError && err.metaCode === WINDOW_CLOSED_CODE) {
+    await safeLog('reply_window_closed', convo.id, { stage: 'send', replyToWamid: d.replyToWamid, error: err.message });
+    await notifyWindowClosed(adapters, convo, d.lastCustomerText);
+    return 'window_closed';
+  }
+  await safeLog('reply_failed', convo.id, { replyToWamid: d.replyToWamid, error: (err as Error).message });
+  await handOff(adapters, convo, 'ai_send_failed', 'AI reply could not be sent', d.lastCustomerText);
+  return 'handed_off';
+}
+
+/**
  * Shared send path for AI and rule replies: human-like pause -> race guards -> send ->
  * store -> log. Returns the wamid, or the outcome that stopped it.
  */
@@ -184,7 +226,7 @@ async function deliver(
 ): Promise<{ wamid: string; stored: boolean } | { outcome: ReplyOutcome }> {
   const { convo } = d;
   await sleep(humanDelayMs(d.text, Date.now() - d.startedAt, rules.agent.reply_delay, env.NODE_ENV === 'test'));
-  const stop = await stopBeforeSend(convo.id, d.replyToWamid, opts);
+  const stop = await stopBeforeSend(adapters, d, opts);
   if (stop) return { outcome: stop };
 
   const sendStartedAt = new Date();
@@ -194,9 +236,7 @@ async function deliver(
     try {
       ({ wamid } = await adapters.messaging.sendText(convo.waId, d.text));
     } catch (err) {
-      await safeLog('reply_failed', convo.id, { replyToWamid: d.replyToWamid, error: (err as Error).message });
-      await handOff(adapters, convo, 'ai_send_failed', 'AI reply could not be sent', d.lastCustomerText);
-      return { outcome: 'handed_off' };
+      return { outcome: await onSendError(adapters, d, err) };
     }
     const stored = await storeSent(convo.id, wamid, d.text, d.persist);
     await safeLog('reply_sent', convo.id, { wamid, replyToWamid: d.replyToWamid, ...d.meta, ms: Date.now() - d.startedAt });
@@ -255,6 +295,8 @@ export async function replyToCustomer(
 
   const convo = await conversations.findById(conversationId);
   if (!convo) return 'dropped';
+  // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.
+  if (await windowClosed(adapters, conversationId, replyToWamid, 'before_llm', lastCustomerText)) return 'window_closed';
   const match = matchHandoffRule(turnTexts, rules.handoff_rules.rules);
   if (match) return replyByRule(adapters, convo, match, turnTexts, replyToWamid, startedAt, opts);
 

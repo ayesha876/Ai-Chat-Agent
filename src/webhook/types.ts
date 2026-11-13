@@ -67,6 +67,8 @@ export interface StatusEvent {
   recipient: string;
   timestamp: Date;
   pricing?: Pricing;
+  /** Meta's conversation object (free entry point ad chats only, since Graph v24). */
+  conversation?: { expiresAt?: Date; originType?: string };
   errors?: unknown[];
   raw: unknown;
 }
