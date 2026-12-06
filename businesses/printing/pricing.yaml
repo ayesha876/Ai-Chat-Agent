@@ -1,0 +1,226 @@
+# Printing Services price data
+# Source: owner manual, 5 Dec 2026. Do not change values without owner approval.
+# to_confirm = owner has not given this yet. The engine must return needs_owner for it.
+# needs_owner = always transfer to the owner, never quote.
+
+currency: PKR
+unknown_slab_max_qty: 25   # DECISION P0: max quantity for items whose slab is not given yet
+
+print_rates:
+  dtf:
+    per: sq_in
+    rate: 5
+    note: "Sticker / printing only. Product price NOT included."
+  sublimation:
+    per: sq_in
+    rate: 20
+    applies_to: [sg_shirt, nc_shirt]
+    slab: to_confirm
+    note: "Printing only on shirts. Shirt price NOT included."
+  uv:
+    per: sq_in
+    rate: 30
+    sides: 1
+    double_side: needs_owner
+    not_for: [bottle]
+    note: "Printing only, single side. Product price NOT included."
+  mug_sublimation:
+    per: piece
+    rate: 100
+    note: "Mugs are sublimation only, never DTF. Mug price NOT included."
+  bottle_print:
+    per: piece
+    rate: 100
+    methods: [laser, uv, dtf]
+    slab: to_confirm
+    note: "Same rate for laser, UV and DTF. Bottle price NOT included. Bottle UV is flat 100, not per sq inch."
+  pen_print:
+    per: piece
+    rate: 20
+    methods: [metal_laser, uv_laser]
+    same_rate_both_methods: to_confirm
+
+products:
+  dtf_sticker:
+    name: "DTF sticker (sticker only)"
+    plain: 0
+    print: [dtf]
+    slab: to_confirm
+
+  sg_shirt:
+    name: "SG shirt"
+    desc: "Round neck, full or half sleeve, all colours"
+    plain: 750
+    slab_max: 25
+    print: [dtf, sublimation]
+    sizes: to_confirm
+    sleeve_price_difference: to_confirm
+    fabric_gsm: to_confirm
+
+  nc_shirt:
+    name: "NC shirt"
+    desc: "Collar / polo style, all colours"
+    plain: 850
+    slab_max: 25
+    print: [dtf, sublimation]
+    sizes: to_confirm
+    fabric_gsm: to_confirm
+
+  cap_chap:
+    name: "Chap cap"
+    desc: "Chap closure on the back"
+    plain: 250
+    slab_max: 50
+    print: [dtf]
+    colours: to_confirm
+
+  cap_buckle:
+    name: "Buckle / clip cap"
+    desc: "Buckle or clip closure on the back"
+    plain: 300
+    slab_max: 50
+    print: [dtf]
+    colours: to_confirm
+
+  tote_standard:
+    name: "Standard tote bag"
+    plain: 300
+    slab_max: 50
+    print: [dtf]
+    size: to_confirm
+    other_sizes: to_confirm
+
+  mug_inner:
+    name: "Inner mug"
+    plain: 500
+    slab_max: 25
+    print: [mug_sublimation]
+
+  mug_mat:
+    name: "Mat mug"
+    plain: 700
+    slab_max: 25
+    print: [mug_sublimation]
+
+  mug_china:
+    name: "China mug"
+    plain: 450
+    slab_max: 25
+    print: [mug_sublimation]
+
+  bottle:
+    name: "Bottle"
+    plain: to_confirm
+    print: [bottle_print]
+    note: "Total printed bottle price = needs_owner. Printing only Rs 100 may be stated as printing only."
+
+  china_dairy:
+    name: "China dairy"
+    plain: 500
+    slab_max: 100
+    moq_meaning: to_confirm
+    print: [uv]
+
+  pvc_card:
+    name: "PVC card"
+    plain: 100
+    slab_max: 100
+    moq_meaning: to_confirm
+    print: [uv]
+
+  rfid_card:
+    name: "RFID card"
+    plain: 120
+    slab_max: 100
+    moq_meaning: to_confirm
+    print: [uv]
+
+  nfc_card:
+    name: "NFC card"
+    plain: 150
+    slab_max: 100
+    moq_meaning: to_confirm
+    print: [uv]
+
+  keychain:
+    name: "Keychain"
+    plain: to_confirm
+    print: [uv]
+    note: "Total = needs_owner. UV printing Rs 30 per sq inch may be stated as printing only."
+
+  flex_china:
+    name: "Flex, China quality"
+    per: sq_ft
+    rate: 50
+    includes_printing: true
+    slab: to_confirm
+
+  flex_star:
+    name: "Flex, Star quality"
+    per: sq_ft
+    rate: 80
+    includes_printing: true
+    slab: to_confirm
+
+  acrylic_shield_2x4:
+    name: "Acrylic shield 2x4 with UV printing"
+    price_with_uv_print: 1000
+    size_unit: to_confirm
+    other_sizes: needs_owner
+    custom: needs_owner
+
+  pen:
+    name: "Pen"
+    plain: 100
+    print: [pen_print]
+    slab: to_confirm
+
+business_info_to_confirm:
+  - business_name
+  - location
+  - contact_whatsapp
+  - timings
+  - turnaround_time
+  - delivery_areas_and_charges
+  - design_charges
+  - rush_charges
+  - advance_and_payment_methods
+  - bulk_above_slab_rates
+  - price_validity
+  - complaints_refund_reprint_policy
+
+# Golden tests (engine must match exactly)
+golden_tests:
+  - { product: sg_shirt, print: dtf, w: 10, h: 10, unit: in, qty: 1, total: 1250 }
+  - { product: nc_shirt, print: dtf, w: 10, h: 10, unit: in, qty: 1, total: 1350 }
+  - { product: sg_shirt, print: sublimation, w: 10, h: 10, unit: in, qty: 1, total: 2750 }
+  - { product: nc_shirt, print: sublimation, w: 10, h: 10, unit: in, qty: 1, total: 2850 }
+  - { product: sg_shirt, print: sublimation, w: 4, h: 4, unit: in, qty: 1, total: 1070 }
+  - { product: nc_shirt, print: sublimation, w: 4, h: 4, unit: in, qty: 1, total: 1170 }
+  - { product: cap_chap, print: dtf, w: 3, h: 2, unit: in, qty: 1, total: 280 }
+  - { product: cap_buckle, print: dtf, w: 3, h: 2, unit: in, qty: 1, total: 330 }
+  - { product: tote_standard, print: dtf, w: 10, h: 10, unit: in, qty: 1, total: 800 }
+  - { product: mug_inner, print: mug_sublimation, qty: 1, total: 600 }
+  - { product: mug_mat, print: mug_sublimation, qty: 1, total: 800 }
+  - { product: mug_china, print: mug_sublimation, qty: 1, total: 550 }
+  - { product: dtf_sticker, print: dtf, w: 6, h: 4, unit: in, qty: 1, total: 120 }
+  - { product: dtf_sticker, print: dtf, w: 10, h: 10, unit: in, qty: 1, total: 500 }
+  - { product: uv_service, print: uv, w: 2, h: 2, unit: in, printing_only: 120 }
+  - { product: uv_service, print: uv, w: 4, h: 4, unit: in, printing_only: 480 }
+  - { product: uv_service, print: uv, w: 10, h: 10, unit: in, printing_only: 3000 }
+  - { product: flex_china, w: 3, h: 2, unit: ft, qty: 1, total: 300 }
+  - { product: flex_star, w: 3, h: 2, unit: ft, qty: 1, total: 480 }
+  - { product: flex_china, w: 5, h: 3, unit: ft, qty: 1, total: 750 }
+  - { product: flex_star, w: 5, h: 3, unit: ft, qty: 1, total: 1200 }
+  - { product: flex_china, w: 10, h: 5, unit: ft, qty: 1, total: 2500 }
+  - { product: flex_star, w: 10, h: 5, unit: ft, qty: 1, total: 4000 }
+  - { product: pen, print: pen_print, qty: 1, total: 120 }
+  - { product: acrylic_shield_2x4, qty: 1, total: 1000 }
+  - { product: sg_shirt, qty: 10, order_total: 7500 }
+  - { product: sg_shirt, qty: 25, order_total: 18750 }
+  - { product: sg_shirt, qty: 26, expect: needs_owner }
+  - { product: cap_chap, qty: 51, expect: needs_owner }
+  - { product: uv_service, print: uv, sides: 2, expect: needs_owner }
+  - { product: bottle, print: bottle_print, expect: needs_owner }
+  - { product: keychain, print: uv, expect: needs_owner }
+  - { product: mug_inner, print: dtf, expect: rejected }
