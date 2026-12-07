@@ -12,6 +12,7 @@ import { ClaudeClassifier, type ClassifierProvider, MockClassifier, NoClassifier
 import { ClaudeProvider } from './llm/claude.js';
 import { GeminiProvider } from './llm/gemini.js';
 import { MockLLMProvider } from './llm/mock.js';
+import { ClaudeSummarizer, MockSummarizer, NoSummarizer, type SummaryProvider } from './llm/summarizer.js';
 import type { LLMProvider } from './llm/types.js';
 import { GraphMessagingProvider } from './messaging/graphClient.js';
 import type { MessagingProvider } from './messaging/types.js';
@@ -61,6 +62,18 @@ export function createClassifier(): ClassifierProvider {
   }
 }
 
+/** Summaries of long chats. Follows LLM_PROVIDER; the Gemini backup has none. */
+export function createSummarizer(): SummaryProvider {
+  switch (env.LLM_PROVIDER) {
+    case 'mock':
+      return new MockSummarizer();
+    case 'free':
+      return new NoSummarizer();
+    case 'claude':
+      return new ClaudeSummarizer({ apiKey: env.ANTHROPIC_API_KEY, model: env.REPLY_MODEL });
+  }
+}
+
 /** Alerts over WhatsApp reuse the same Graph API client as customer messages. */
 export function createAlertProvider(messaging: MessagingProvider): AlertProvider {
   switch (env.ALERT_PROVIDER) {
@@ -93,6 +106,7 @@ export interface Adapters {
   messaging: MessagingProvider;
   llm: LLMProvider;
   classifier: ClassifierProvider;
+  summarizer: SummaryProvider;
   alerts: AlertProvider;
   sheets: SheetsProvider;
 }
@@ -103,6 +117,7 @@ export function createAdapters(): Adapters {
     messaging,
     llm: createLLMProvider(),
     classifier: createClassifier(),
+    summarizer: createSummarizer(),
     alerts: createAlertProvider(messaging),
     sheets: createSheetsProvider(),
   };

@@ -25,6 +25,9 @@ export interface Order {
   address: string | null;
   product: string | null;
   quantity: number | null;
+  printType: string | null;
+  printSize: string | null;
+  quotedTotal: number | null;
   source: string;
   adId: string | null;
   handledBy: 'ai' | 'owner';
@@ -42,6 +45,9 @@ interface Row {
   address: string | null;
   product: string | null;
   quantity: number | null;
+  print_type: string | null;
+  print_size: string | null;
+  quoted_total: string | null;
   source: string;
   ad_id: string | null;
   handled_by: 'ai' | 'owner';
@@ -59,6 +65,9 @@ const toOrder = (r: Row): Order => ({
   address: r.address,
   product: r.product,
   quantity: r.quantity,
+  printType: r.print_type,
+  printSize: r.print_size,
+  quotedTotal: r.quoted_total === null ? null : Number(r.quoted_total),
   source: r.source,
   adId: r.ad_id,
   handledBy: r.handled_by,
@@ -71,8 +80,8 @@ const toOrder = (r: Row): Order => ({
 export async function insertPending(o: NewOrder, db: Db = pool): Promise<number | null> {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO orders (conversation_id, reply_wamid, name, phone, phone_source, city, address, product,
-                         quantity, source, ad_id, handled_by, business_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                         quantity, source, ad_id, handled_by, business_id, print_type, print_size, quoted_total)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      ON CONFLICT (reply_wamid) DO NOTHING
      RETURNING id`,
     [
@@ -89,6 +98,9 @@ export async function insertPending(o: NewOrder, db: Db = pool): Promise<number 
       o.adId,
       o.handledBy,
       o.businessId,
+      o.order.print_type ?? null,
+      o.order.print_size ?? null,
+      o.order.quoted_total ?? null,
     ],
   );
   return rows[0] ? Number(rows[0].id) : null;

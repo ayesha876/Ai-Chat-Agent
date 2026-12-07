@@ -47,6 +47,8 @@ export async function planOrder(
   convo: Conversation,
   decision: AgentDecision,
   customerTexts: readonly string[],
+  /** Details from the price calculator: they win over everything else. */
+  ordered?: OrderDraft,
   db?: Db,
 ): Promise<OrderPlan> {
   const existing = ((await conversations.getOrderDraft(convo.id, rules.order.draft_expiry_hours, db)) ?? {}) as OrderDraft;
@@ -61,7 +63,7 @@ export async function planOrder(
   if (decision.action !== 'order_complete') {
     return sameDraft(merged, existing) ? NONE : { kind: 'draft', draft: merged };
   }
-  const order = withPhoneFallback(merged, convo.waId);
+  const order = withPhoneFallback(mergeDrafts(merged, ordered), convo.waId);
   const missing = missingFields(order, requiredFields(convo.businessId));
   return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', order };
 }

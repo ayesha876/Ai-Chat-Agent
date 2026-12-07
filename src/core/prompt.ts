@@ -32,6 +32,13 @@ function readRequired(path: string, what: string): string {
   return text.replace(/^﻿/, ''); // strip a Windows BOM if the file was saved with one
 }
 
+/** What the AI knows of a knowledge file: without the comments for people and the unknown values. */
+export function loadKnowledge(path: string): string {
+  const text = markUnknownInfo(readRequired(path, 'knowledge file').replace(/<!--[\s\S]*?-->/g, '').trim());
+  if (!text) throw new Error(`knowledge file at ${path} has no content outside comments`);
+  return text;
+}
+
 export function buildSystemPrompt(id: BusinessId, sources: PromptSources = {}): string {
   const business = businesses[id];
   const promptPath = sources.promptPath ?? business.promptPath;
@@ -41,10 +48,7 @@ export function buildSystemPrompt(id: BusinessId, sources: PromptSources = {}): 
   const template = readRequired(promptPath, 'system prompt');
   // HTML comments in the knowledge file are notes for humans (e.g. the DUMMY banner), not for the AI.
   // [TO FILL] / [CONFIRM] values are replaced by UNKNOWN so the AI can never state them.
-  const knowledge = markUnknownInfo(
-    readRequired(knowledgePath, 'knowledge file').replace(/<!--[\s\S]*?-->/g, '').trim(),
-  );
-  if (!knowledge) throw new Error(`knowledge file at ${knowledgePath} has no content outside comments`);
+  const knowledge = loadKnowledge(knowledgePath);
 
   if (template.search(KNOWLEDGE_PLACEHOLDER_RE) === -1) {
     throw new Error(`system prompt at ${promptPath} is missing the line "[loaded from ...]"`);
@@ -60,6 +64,15 @@ export function systemPrompt(id: BusinessId): string {
   const built = cache.get(id) ?? buildSystemPrompt(id);
   cache.set(id, built);
   return built;
+}
+
+const knowledgeCache = new Map<BusinessId, string>();
+
+/** Cached knowledge text of one business, as it appears in its system prompt. */
+export function knowledgeText(id: BusinessId): string {
+  const loaded = knowledgeCache.get(id) ?? loadKnowledge(businesses[id].knowledgePath);
+  knowledgeCache.set(id, loaded);
+  return loaded;
 }
 
 /** Builds every business's prompt at startup, so a broken file fails fast. */

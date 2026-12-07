@@ -59,7 +59,9 @@ export type EventKind =
   | 'reply_delivery_failed'
   | 'owner_alert_failed'
   | 'free_window_updated'
-  | 'cost_alert';
+  | 'cost_alert'
+  | 'summary_updated'
+  | 'summary_failed';
 
 /** Audit log that never throws: for paths where a DB blip must not abort a reply or an owner alert. */
 export async function logEventSafe(kind: EventKind, conversationId: number | null, data: object = {}): Promise<void> {

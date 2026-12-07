@@ -21,6 +21,9 @@ export interface Conversation {
   serviceWindowExpiresAt: Date | null;
   lastCustomerMsgAt: Date | null;
   lastOwnerMsgAt: Date | null;
+  /** Summary of the messages up to `summaryUntilId` (businesses with a price calculator only). */
+  summary: string | null;
+  summaryUntilId: number;
 }
 
 interface Row {
@@ -37,6 +40,8 @@ interface Row {
   service_window_expires_at: Date | null;
   last_customer_msg_at: Date | null;
   last_owner_msg_at: Date | null;
+  summary: string | null;
+  summary_until_id: string | null;
 }
 
 function toConversation(r: Row): Conversation {
@@ -54,6 +59,8 @@ function toConversation(r: Row): Conversation {
     serviceWindowExpiresAt: r.service_window_expires_at,
     lastCustomerMsgAt: r.last_customer_msg_at,
     lastOwnerMsgAt: r.last_owner_msg_at,
+    summary: r.summary,
+    summaryUntilId: Number(r.summary_until_id ?? 0),
   };
 }
 
@@ -102,7 +109,7 @@ export async function findById(id: number, db: Db = pool): Promise<Conversation 
 /**
  * Routes (from = null) or moves the chat to a business, only if it still belongs to `from`. False if not.
  * The customer's unanswered messages and everything stored before routing move with it; messages
- * already answered keep their business. Moving drops the other business's unfinished order.
+ * already answered keep their business. Moving drops the other business's unfinished order, quotes and summary.
  */
 export async function setBusiness(id: number, from: BusinessId | null, to: BusinessId, db: Db): Promise<boolean> {
   const { rowCount } = await db.query(
@@ -110,6 +117,7 @@ export async function setBusiness(id: number, from: BusinessId | null, to: Busin
         SET business_id = $3,
             order_draft = CASE WHEN $2::text IS NULL THEN order_draft END,
             order_draft_updated_at = CASE WHEN $2::text IS NULL THEN order_draft_updated_at END,
+            quotes = NULL, quotes_updated_at = NULL, summary = NULL, summary_until_id = NULL,
             updated_at = now()
       WHERE id = $1 AND business_id IS NOT DISTINCT FROM $2::text`,
     [id, from, to],
@@ -279,6 +287,42 @@ export async function setOrderDraft(id: number, draft: object | null, db: Db = p
       WHERE id = $1`,
     [id, draft === null ? null : JSON.stringify(draft)],
   );
+}
+
+/** Inputs of the chat's latest price quotes; none if untouched for `maxAgeHours`. */
+export async function getQuotes(id: number, businessId: BusinessId, maxAgeHours: number, db: Db = pool): Promise<unknown[]> {
+  const { rows } = await db.query<{ quotes: unknown }>(
+    `SELECT quotes FROM conversations
+      WHERE id = $1 AND business_id = $3 AND quotes_updated_at > now() - make_interval(hours => $2)`,
+    [id, maxAgeHours, businessId],
+  );
+  const quotes = rows[0]?.quotes;
+  return Array.isArray(quotes) ? quotes : [];
+}
+
+/** Saves (or clears, with null) the inputs of the chat's latest price quotes, if it still belongs to the business. */
+export async function setQuotes(
+  id: number,
+  businessId: BusinessId,
+  quotes: readonly unknown[] | null,
+  db: Db = pool,
+): Promise<void> {
+  await db.query(
+    `UPDATE conversations
+        SET quotes = $2, quotes_updated_at = CASE WHEN $2::jsonb IS NULL THEN NULL ELSE now() END, updated_at = now()
+      WHERE id = $1 AND business_id = $3`,
+    [id, quotes === null ? null : JSON.stringify(quotes), businessId],
+  );
+}
+
+/** Replaces the summary, only if the chat still has the business and summary it was made from. False if not. */
+export async function setSummary(convo: Conversation, summary: string, untilId: number, db: Db = pool): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE conversations SET summary = $2, summary_until_id = $3, updated_at = now()
+      WHERE id = $1 AND business_id = $4 AND COALESCE(summary_until_id, 0) = $5`,
+    [convo.id, summary, untilId, convo.businessId, convo.summaryUntilId],
+  );
+  return rowCount === 1;
 }
 
 export async function touchOwnerMessage(id: number, at: Date, db: Db = pool): Promise<void> {

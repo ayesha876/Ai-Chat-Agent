@@ -37,6 +37,12 @@ export function sheetDate(d: Date, timeZone: string = rules.admin.timezone): str
   }).format(d);
 }
 
+/** The sheet has no printing columns: a printing order's details follow the product name. */
+function productText(o: Order): string {
+  const total = o.quotedTotal === null ? null : `total Rs ${o.quotedTotal}`;
+  return [o.product, o.printType, o.printSize, total].filter(Boolean).join(', ');
+}
+
 export function toSheetRow(o: Order): OrderRow {
   return {
     orderId: o.id,
@@ -45,7 +51,7 @@ export function toSheetRow(o: Order): OrderRow {
     phone: o.phone ?? '',
     city: o.city ?? '',
     address: o.address ?? '',
-    product: o.product ?? '',
+    product: productText(o),
     quantity: o.quantity,
     source: o.source,
     adId: o.adId ?? '',

@@ -58,12 +58,14 @@ export interface HistoryMessage {
  * AI reply could be sorted before it.
  * `businessId` limits it to that business's part of the chat (null = not routed yet); undefined = all.
  * Messages without a business (stored before routing, or by an older version) are always included.
+ * `afterId` leaves out the messages that the chat's summary already covers.
  */
 export async function recentForConversation(
   conversationId: number,
   limit: number,
   db: Db = pool,
   businessId?: BusinessId | null,
+  afterId = 0,
 ): Promise<HistoryMessage[]> {
   const { rows } = await db.query<{
     sender: Sender;
@@ -74,13 +76,39 @@ export async function recentForConversation(
   }>(
     `SELECT sender, type, body, media, sent_at FROM (
        SELECT sender, type, body, media, sent_at, id FROM messages
-        WHERE conversation_id = $1 AND ($3::boolean OR business_id IS NULL OR business_id = $4::text)
+        WHERE conversation_id = $1 AND id > $5 AND ($3::boolean OR business_id IS NULL OR business_id = $4::text)
         ORDER BY date_trunc('second', sent_at) DESC, id DESC
         LIMIT $2
      ) recent ORDER BY date_trunc('second', sent_at) ASC, id ASC`,
-    [conversationId, limit, businessId === undefined, businessId ?? null],
+    [conversationId, limit, businessId === undefined, businessId ?? null, afterId],
   );
   return rows.map((r) => ({ sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }));
+}
+
+/** The newest `limit` messages after the chat's summary, in the order they were stored, with their ids. */
+export async function notSummarized(
+  conversationId: number,
+  businessId: BusinessId,
+  afterId: number,
+  limit: number,
+  db: Db = pool,
+): Promise<(HistoryMessage & { id: number })[]> {
+  const { rows } = await db.query<{
+    id: string;
+    sender: Sender;
+    type: string;
+    body: string | null;
+    media: MediaInfo | null;
+    sent_at: Date;
+  }>(
+    `SELECT id, sender, type, body, media, sent_at FROM messages
+      WHERE conversation_id = $1 AND id > $2 AND (business_id IS NULL OR business_id = $3)
+      ORDER BY id DESC LIMIT $4`,
+    [conversationId, afterId, businessId, limit],
+  );
+  return rows
+    .map((r) => ({ id: Number(r.id), sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }))
+    .reverse();
 }
 
 /**

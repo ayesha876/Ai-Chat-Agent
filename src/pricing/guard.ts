@@ -22,7 +22,7 @@ const AMOUNT_RE = new RegExp(
 const WORD_PRICE_RE =
   /\b(?:ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|das|bees|tees|chalis|pachas|saath|sattar|assi|nabbe)\s+(?:each\b|(?:per|fi)\s)/iu;
 /** Discounts do not exist here, so no percentage may be promised. */
-const PERCENT_RE = /\d\s*(?:%|٪|percent|per\s?cent|fe+sad|fi\s?sad|فیصد)/iu;
+const PERCENT_RE = /%|٪|\bper\s?cent|\bfe+sad\b|\bfi\s?sad\b|فیصد/iu;
 /** After a house or shop number these words mean it was a price: "block 900 final". */
 const NO_PRICE_WORD_AHEAD = String.raw`(?!\s*(?:k\b|/-|mein\b|main\b|final\b|total\b|per\b|each\b|only\b|ha+z+a+r\b|sau\b|${CURRENCY}))`;
 

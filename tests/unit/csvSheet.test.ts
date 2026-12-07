@@ -1,3 +1,4 @@
+import type { Order } from '../../src/db/repos/orders.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -111,29 +112,40 @@ describe('CsvSheetsProvider', () => {
   });
 });
 
+const EMPTY_ORDER: Order = {
+  id: 9,
+  conversationId: 1,
+  name: null,
+  phone: '923001234567',
+  city: null,
+  address: null,
+  product: null,
+  quantity: null,
+  printType: null,
+  printSize: null,
+  quotedTotal: null,
+  source: 'organic',
+  adId: null,
+  handledBy: 'ai',
+  sheetStatus: 'pending',
+  sheetAttempts: 0,
+  createdAt: new Date('2026-11-07T09:05:00Z'),
+};
+
 describe('sheet rows', () => {
   it('date is local time in the business time zone', () => {
     expect(sheetDate(new Date('2026-11-07T09:05:00Z'), 'Asia/Karachi')).toBe('2026-11-07 14:05');
     expect(sheetDate(new Date('2026-11-06T20:30:00Z'), 'Asia/Karachi')).toBe('2026-11-07 01:30');
   });
 
+  it('printing details follow the product name', () => {
+    const order = { ...EMPTY_ORDER, product: 'SG shirt, black', printType: 'dtf', printSize: '10x10 in', quotedTotal: 15000 };
+    expect(toSheetRow(order).product).toBe('SG shirt, black, dtf, 10x10 in, total Rs 15000');
+    expect(toSheetRow({ ...EMPTY_ORDER, product: 'P-09 18x18' }).product).toBe('P-09 18x18');
+  });
+
   it('missing fields become empty cells', () => {
-    const r = toSheetRow({
-      id: 9,
-      conversationId: 1,
-      name: null,
-      phone: '923001234567',
-      city: null,
-      address: null,
-      product: null,
-      quantity: null,
-      source: 'organic',
-      adId: null,
-      handledBy: 'ai',
-      sheetStatus: 'pending',
-      sheetAttempts: 0,
-      createdAt: new Date('2026-11-07T09:05:00Z'),
-    });
+    const r = toSheetRow(EMPTY_ORDER);
     expect(r).toMatchObject({ orderId: 9, name: '', city: '', adId: '', quantity: null, phone: '923001234567' });
   });
 

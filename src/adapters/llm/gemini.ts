@@ -103,6 +103,8 @@ export class GeminiProvider implements LLMProvider {
   }
 
   async complete(input: CompletionInput): Promise<Completion> {
+    // Without the price calculator it could only guess prices: the chat goes to the owner instead.
+    if (input.tool) throw new GeminiError('Gemini backup has no tool support', 0, false);
     const sleep = this.opts.sleep ?? defaultSleep;
     let lastError: unknown;
     for (let attempt = 1; attempt <= this.opts.maxAttempts; attempt++) {

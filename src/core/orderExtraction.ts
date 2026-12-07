@@ -20,6 +20,10 @@ export interface OrderDraft {
   product?: string;
   /** "customer" if typed in chat, "whatsapp" if taken from the chat's own number. */
   phone_source?: 'customer' | 'whatsapp';
+  /** Printing orders: filled from the price calculator only, never from the AI's `order`. */
+  print_type?: string;
+  print_size?: string;
+  quoted_total?: number;
 }
 
 /** Key names the model may use for each field (lowercased, without spaces/_/-). */

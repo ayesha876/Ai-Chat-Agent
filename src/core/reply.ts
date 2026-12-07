@@ -4,6 +4,7 @@
  *   -> business by keywords (core/businessRouter.ts) -> handoff rules (rules.yaml; match -> canned holding reply + owner, no LLM call)
  *   -> still no business: AI check, then one fixed question, then the owner
  *   -> read receipt + typing -> last N messages -> LLM (validated JSON, 1 retry)
+ *      (printing: prices only from the calculator, every draft checked, see core/quoteSession.ts)
  *   -> order plan -> human-like pause -> race guards (incl. 24h window, Phase 7) -> send ONE message
  *   -> store message + order in ONE transaction -> owner alerts / handoff.
  * While the owner has paused the AI ("pause" command) nothing is sent: the turn is held and
@@ -30,6 +31,7 @@ import { isAiPaused } from '../db/repos/settings.js';
 import type { AudienceVerdict } from '../db/repos/audience.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
+import { pricingOf } from '../pricing/store.js';
 import { decide } from './agent.js';
 import { replyGate, screenTurn } from './audience.js';
 import { isAiEnabled, routeByClassifier, routeByKeywords } from './businessRouter.js';
@@ -43,8 +45,10 @@ import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
 import { notifyWindowClosed } from './ownerNotices.js';
-import { systemPrompt } from './prompt.js';
+import { knowledgeText, systemPrompt } from './prompt.js';
+import { type QuoteSession, chatNotes, createQuoteSession } from './quoteSession.js';
 import { type RuleMatch, matchHandoffRule } from './ruleEngine.js';
+import { MAX_UNSUMMARIZED, refreshSummary } from './summary.js';
 import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -371,6 +375,26 @@ async function routeOrAnswer(
   return byRule(convo, { rule: `${convo.businessId}_ai_off`, reason: `New ${convo.businessId} enquiry`, phrase: '', language });
 }
 
+/** The messages the AI sees. With a summary (businesses with a price calculator): everything after it. */
+function recentMessages(convo: Conversation): Promise<HistoryMessage[]> {
+  const { id, businessId, summaryUntilId } = convo;
+  return businessId && pricingOf[businessId]
+    ? messages.recentForConversation(id, MAX_UNSUMMARIZED, pool, businessId, summaryUntilId)
+    : messages.recentForConversation(id, rules.agent.history_messages, pool, businessId);
+}
+
+/** Price calculator and saved notes of the chat; nothing for a business without a calculator. */
+async function loadQuoteSession(convo: Conversation, businessId: BusinessId): Promise<{ session?: QuoteSession; notes?: string }> {
+  const pricing = pricingOf[businessId];
+  if (!pricing) return {};
+  const hours = rules.order.draft_expiry_hours;
+  const [saved, order] = await Promise.all([conversations.getQuotes(convo.id, businessId, hours), conversations.getOrderDraft(convo.id, hours)]);
+  return {
+    session: createQuoteSession(pricing, knowledgeText(businessId), saved),
+    notes: chatNotes({ order, saved, pricing, summary: convo.summary }),
+  };
+}
+
 export async function replyToCustomer(
   adapters: Adapters,
   conversationId: number,
@@ -386,9 +410,7 @@ export async function replyToCustomer(
     return 'dropped';
   }
 
-  const recent = (businessId: BusinessId | null) =>
-    messages.recentForConversation(conversationId, rules.agent.history_messages, pool, businessId);
-  let rows = await recent(current.businessId);
+  let rows = await recentMessages(current);
   const turnTexts = toChatTurns(currentTurn(rows).turn).map((t) => t.text);
   const lastCustomerText = turnTexts.at(-1) ?? '';
   if (await blockedNumber(current, replyToWamid, 'before_llm')) return 'dropped';
@@ -402,23 +424,28 @@ export async function replyToCustomer(
   if ('outcome' in routed) return routed.outcome;
   const { convo, businessId } = routed;
   // Moved to another business: the AI only sees that business's part of the chat.
-  if (businessId !== current.businessId) rows = await recent(businessId);
+  if (businessId !== current.businessId) rows = await recentMessages(convo);
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = toChatTurns(rows);
-  const result = await decide(adapters.llm, { systemPrompt: systemPrompt(businessId), history });
+  const { session, notes } = await loadQuoteSession(convo, businessId);
+  const input = { systemPrompt: systemPrompt(businessId), history, ...(notes && { notes }) };
+  const result = await decide(adapters.llm, input, session?.newAttempt);
   if (!result.ok) {
-    await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures });
+    const costUsd = result.usage && llmCostUsd(result.usage, rules.cost.llm_rates);
+    await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures, usage: result.usage, costUsd });
     await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText);
     return 'handed_off';
   }
   if (result.failures.length) await safeLog('llm_retry', conversationId, { replyToWamid, failures: result.failures });
 
-  const { decision } = result;
+  const outcome = session?.outcome(result.decision);
+  const decision = outcome?.decision ?? result.decision;
   // A handoff always sends the canned holding reply, not the AI's own wording: short, never a
-  // question the AI will not be around to answer, and never a mention of the owner.
+  // question the AI will not be around to answer, and never a mention of the owner. One exception,
+  // checked in core/quoteSession.ts: a printing-only price while the owner works out the rest.
   const isHandoff = decision.action === 'handoff';
-  const replyText = isHandoff ? holdingReply(detectLanguage(turnTexts)) : decision.reply;
+  const replyText = isHandoff && !outcome?.ownWords ? holdingReply(detectLanguage(turnTexts)) : decision.reply;
   const meta = {
     action: decision.action,
     attempts: result.attempts,
@@ -427,6 +454,7 @@ export async function replyToCustomer(
     usage: result.usage,
     costUsd: llmCostUsd(result.usage, rules.cost.llm_rates),
     ...(isHandoff ? { aiReply: decision.reply } : {}),
+    ...(session && { quotes: session.calls() }),
   };
   if (!replyText) {
     // Empty holding reply = silent handoff: nothing is sent, the owner is still alerted.
@@ -437,8 +465,13 @@ export async function replyToCustomer(
     return 'handed_off';
   }
   // Worked out BEFORE sending, saved in the same transaction as the sent message (Phase 6).
-  const plan = await planOrder(convo, decision, turnTexts);
-  const persist: Persist = (tx, wamid) => saveOrder(convo, plan, wamid, tx);
+  const plan = await planOrder(convo, decision, turnTexts, outcome?.ordered);
+  const persist: Persist = async (tx, wamid) => {
+    await saveOrder(convo, plan, wamid, tx);
+    // An order with a detail still missing keeps its quote for the next try.
+    const quotes = plan.kind === 'incomplete' ? undefined : outcome?.quotes;
+    if (quotes !== undefined) await conversations.setQuotes(convo.id, businessId, quotes, tx);
+  };
   const sent = await deliver(
     adapters,
     { convo, text: replyText, replyToWamid, startedAt, lastCustomerText, meta, persist },
@@ -446,5 +479,6 @@ export async function replyToCustomer(
   );
   if ('outcome' in sent) return sent.outcome;
   await applyAction(adapters, convo, decision, plan, sent.stored, turnTexts);
-  return decision.action === 'handoff' ? 'handed_off' : 'sent';
+  if (session && !isHandoff) await refreshSummary(adapters, conversationId);
+  return isHandoff ? 'handed_off' : 'sent';
 }
