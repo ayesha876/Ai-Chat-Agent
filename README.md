@@ -154,6 +154,7 @@ npm run typecheck           # TypeScript check
 |---|---|
 | `businesses/<name>/prompt.md` | The AI's system prompt for that business: language matching, style, honesty, order collection and the JSON output format. `[BRAND]` is replaced with `brand_name` from its `rules.yaml` (or `BRAND_NAME`) and the `[loaded from ...]` line with its `knowledge.md`. |
 | `businesses/<name>/rules.yaml`, `ads.yaml` | Routing keywords, required order fields, AI on/off, and the ad IDs of that business. |
+| `businesses/printing/pricing.yaml` | Printing prices, read only by the price engine (`src/pricing/`). `to_confirm` = not known yet, goes to the owner. Run `npm run test:unit` after a change: its `golden_tests` must match. |
 | `businesses/<name>/knowledge.md` | The catalogue the AI answers from: products, codes, sizes, prices, delivery, COD and return policy. HTML comments are stripped before it reaches the AI. |
 | `rules.yaml` | Business rules: ad entry points, agent history and reply delay, debounce timing, no-reply phrases, required order fields, handoff rules and holding replies, auto-return timing, admin timezone, 24h window safety margin, cost tracking rates and free tier alerts. |
 

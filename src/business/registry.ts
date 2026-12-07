@@ -51,7 +51,7 @@ function readText(path: string): string {
   return text;
 }
 
-function readYaml<T>(path: string, schema: z.ZodType<T>): T {
+export function readYaml<T>(path: string, schema: z.ZodType<T>): T {
   let raw: unknown;
   try {
     raw = parse(readText(path));

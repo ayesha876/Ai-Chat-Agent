@@ -47,6 +47,13 @@ products:
     print: [dtf]
     slab: to_confirm
 
+  uv_service:
+    name: "UV printing service (printing only)"
+    plain: 0
+    printing_only: true
+    print: [uv]
+    slab: to_confirm
+
   sg_shirt:
     name: "SG shirt"
     desc: "Round neck, full or half sleeve, all colours"
