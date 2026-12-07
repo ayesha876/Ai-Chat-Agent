@@ -380,7 +380,7 @@ describe('database', () => {
     } finally {
       client.release();
     }
-    expect(await runMigrations('test')).toEqual(['007_business_id.sql']);
+    expect(await runMigrations('test')).toEqual(['007_business_id.sql', '008_chat_memory.sql']);
     for (const table of ['conversations', 'messages', 'orders', 'message_costs']) {
       expect(await q(`SELECT business_id FROM "test".${table}`)).toEqual([{ business_id: 'wood' }]);
     }
