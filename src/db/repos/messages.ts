@@ -85,7 +85,10 @@ export async function recentForConversation(
   return rows.map((r) => ({ sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }));
 }
 
-/** The newest `limit` messages after the chat's summary, in the order they were stored, with their ids. */
+/**
+ * The oldest `limit` messages after the chat's summary, in the order they were stored, with their ids.
+ * Oldest first, so a summary never skips a message. Imported history is left out: its ids are newer than its messages.
+ */
 export async function notSummarized(
   conversationId: number,
   businessId: BusinessId,
@@ -102,13 +105,11 @@ export async function notSummarized(
     sent_at: Date;
   }>(
     `SELECT id, sender, type, body, media, sent_at FROM messages
-      WHERE conversation_id = $1 AND id > $2 AND (business_id IS NULL OR business_id = $3)
-      ORDER BY id DESC LIMIT $4`,
+      WHERE conversation_id = $1 AND id > $2 AND origin = 'live' AND (business_id IS NULL OR business_id = $3)
+      ORDER BY id ASC LIMIT $4`,
     [conversationId, afterId, businessId, limit],
   );
-  return rows
-    .map((r) => ({ id: Number(r.id), sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }))
-    .reverse();
+  return rows.map((r) => ({ id: Number(r.id), sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }));
 }
 
 /**

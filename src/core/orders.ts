@@ -63,7 +63,9 @@ export async function planOrder(
   if (decision.action !== 'order_complete') {
     return sameDraft(merged, existing) ? NONE : { kind: 'draft', draft: merged };
   }
-  const order = withPhoneFallback(mergeDrafts(merged, ordered), convo.waId);
+  // Printing details of an earlier, unfinished order must not survive into this one.
+  const { print_type: _type, print_size: _size, quoted_total: _total, ...details } = merged;
+  const order = withPhoneFallback(mergeDrafts(details, ordered), convo.waId);
   const missing = missingFields(order, requiredFields(convo.businessId));
   return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', order };
 }

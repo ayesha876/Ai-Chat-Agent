@@ -33,9 +33,9 @@ function scripted(steps: Step[]): LLMProvider & { inputs: CompletionInput[] } {
   };
 }
 
-async function turn(steps: Step[], saved: unknown[] = [], detailsKnown = true) {
+async function turn(steps: Step[], saved: unknown[] = [], detailsKnown = true, customerText = 'Ji confirm') {
   const llm = scripted(steps);
-  const session = createQuoteSession(pricing as NonNullable<typeof pricing>, '', saved, detailsKnown);
+  const session = createQuoteSession(pricing as NonNullable<typeof pricing>, '', saved, { detailsKnown, customerText });
   const result = await decide(llm, { systemPrompt: 'S', history: [] }, session.newAttempt);
   return { llm, result, outcome: result.ok ? session.outcome(result.decision) : null };
 }
@@ -79,6 +79,14 @@ describe('prices in replies', () => {
   it('an old total is not used for a new quantity', async () => {
     const stale = { out: { reply: 'Theek hai, total Rs 15000', order: { quantity: 15 } } };
     expect((await turn([stale, stale], [SHIRTS])).result.ok).toBe(false);
+  });
+
+  it('a calculator answer without a price forgets the earlier quote: it was for something else', async () => {
+    const caps = { product: 'cap_buckle', qty: 12 };
+    const { outcome } = await turn([{ calls: [{ ...caps, print_type: 'dtf' }], out: { reply: 'Print ka size kya hoga?' } }], [SHIRTS]);
+    expect(outcome?.quotes).toBeNull();
+    expect((await turn([{ calls: [MANY], out: { reply: 'Ji' } }], [SHIRTS])).outcome?.quotes).toBeNull();
+    expect((await turn([{ out: { reply: 'Aap ka naam?' } }], [SHIRTS])).outcome?.quotes).toBeUndefined();
   });
 
   it('saved quotes are calculated again, so nonsense in the database allows nothing', async () => {
@@ -160,6 +168,20 @@ describe('order complete', () => {
     expect(llm.inputs[1]?.correction).toContain('confirm');
     expect(result).toMatchObject({ ok: true, attempts: 2 });
     expect(outcome?.ordered).toBeUndefined();
+  });
+
+  it.each(['ok confirm, lekin size 24x24 kar dein', 'confirm, sublimation mein', 'ٹھیک ہے ۱۵ کر دیں'])(
+    'needs a new quote when the confirming message may change the order: %s',
+    async (text) => {
+      const { llm, result } = await turn([{ out: done }, { calls: [SHIRTS], out: done }], [SHIRTS], true, text);
+      expect(llm.inputs[1]?.correction).toContain('quote_price');
+      expect(result).toMatchObject({ ok: true, attempts: 2 });
+    },
+  );
+
+  it('the product text on the order may not claim another price', async () => {
+    const out = { ...done, order: { ...order, product: 'SG shirt, agreed at Rs 100' } };
+    expect((await turn([{ out }, { out }], [SHIRTS])).result).toMatchObject({ ok: false, reason: 'price_guard' });
   });
 
   it('works when the model asks the calculator again for exactly this order', async () => {

@@ -28,7 +28,7 @@ export interface TurnOutcome {
   decision: AgentDecision;
   /** A handoff that may be sent in the AI's own words instead of the fixed holding reply. */
   ownWords: boolean;
-  /** Quote inputs to store; null = forget them (ordered); undefined = no change. */
+  /** Quote inputs to store; null = forget them (ordered, or about something else now); undefined = no change. */
   quotes?: unknown[] | null;
   /** Order details that come from the calculator, never from the AI. */
   ordered?: OrderDraft;
@@ -75,12 +75,20 @@ function orderProblem(decision: AgentDecision, active: readonly OkCall[]): strin
   return null;
 }
 
-/** `detailsKnown`: every order detail was already known before this turn, so the customer can be confirming now. */
+export interface CustomerTurn {
+  /** Every order detail was already known before this turn, so the customer can be confirming now. */
+  detailsKnown: boolean;
+  customerText: string;
+}
+
+/** A number or a printing type in the confirming message may change the order. */
+const MAY_CHANGE_ORDER_RE = /\p{Nd}|\b(?:dtf|sublimation|uv)\b|ڈی\s?ٹی\s?ایف|سبلی/iu;
+
 export function createQuoteSession(
   pricing: Pricing,
   knowledge: string,
   saved: readonly unknown[],
-  detailsKnown: boolean,
+  { detailsKnown, customerText }: CustomerTurn,
 ): QuoteSession {
   const earlier = recalculate(saved, pricing);
   let tool: QuoteTool = createQuoteTool(pricing);
@@ -98,13 +106,18 @@ export function createQuoteSession(
     if (decision.action === 'order_complete' && !detailsKnown) {
       return ['the customer has not confirmed yet: repeat the full order with its total, ask them to confirm, and use action "reply"'];
     }
+    if (decision.action === 'order_complete' && !usedNow() && MAY_CHANGE_ORDER_RE.test(customerText)) {
+      return ['the last message may change the order: call quote_price again with the final details'];
+    }
     if (isOnlyAPromise(decision.reply)) {
       return ['do not promise to check, no second message follows: call quote_price now and give the price, ask for the missing detail, or hand off'];
     }
     const problems = checkReplyPrices(decision.reply, allowed(), knowledge);
     const mustMatch = decision.action === 'order_complete' || (!usedNow() && fromModelOrder(decision.order).quantity !== undefined);
     const order = mustMatch && (decision.action === 'order_complete' || statesPrice(decision.reply)) ? orderProblem(decision, active()) : null;
-    return order ? [...problems, order] : problems;
+    const product = decision.action === 'order_complete' ? (fromModelOrder(decision.order).product ?? '') : '';
+    const claimed = checkReplyPrices(product, [], '').map((p) => `order.product must not contain a price: ${p}`);
+    return [...problems, ...claimed, ...(order ? [order] : [])];
   }
 
   function mayUseOwnWords(reply: string): boolean {
@@ -125,14 +138,16 @@ export function createQuoteSession(
       const quote = lastQuote();
       if (quote?.status === 'needs_owner') {
         const handoffReason = [decision.handoffReason, quote.reason_text].filter(Boolean).join(': ');
-        return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: mayUseOwnWords(decision.reply) };
+        return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: mayUseOwnWords(decision.reply), quotes: null };
       }
       const [only] = active();
       if (decision.action === 'order_complete' && only) {
         return { decision, ownWords: false, quotes: null, ordered: orderedDetails(only) };
       }
       const fresh = distinct(tool.calls().filter(isOk)).slice(-MAX_SAVED_QUOTES);
-      return { decision, ownWords: false, ...(fresh.length > 0 && { quotes: fresh.map((c) => c.input) }) };
+      // The calculator was used without a price: the customer has moved on from the earlier quote.
+      const quotes = fresh.length > 0 ? fresh.map((c) => c.input) : null;
+      return { decision, ownWords: false, ...(usedNow() && { quotes }) };
     },
   };
 }

@@ -191,6 +191,31 @@ describe('long chats', () => {
     expect(summarizer.seen).toHaveLength(1);
   });
 
+  it('with more messages than fit in one summary, the oldest are summarized first', async () => {
+    const waId = await chatWith(60);
+    await says(waId, 'black colour mein bata dein');
+    const turns = summarizer.seen[0]?.turns.map((t) => t.text).join(' ') ?? '';
+    expect(turns).toContain('shirt printing karwani hai');
+    expect(turns).toContain('message 28');
+    expect(turns).not.toContain('message 29');
+  });
+
+  it('old messages imported later do not push the real last messages into the summary', async () => {
+    const waId = await chatWith(18);
+    const { id } = await convo(waId);
+    await pool.query(
+      `INSERT INTO messages (conversation_id, wamid, direction, sender, type, body, sent_at, business_id, origin)
+       SELECT $1::bigint, 'imported-' || $1::bigint || '-' || i, 'in', 'customer', 'text', 'imported ' || i, now() - interval '30 days', 'printing', 'history'
+         FROM generate_series(1, 12) i`,
+      [id],
+    );
+    await says(waId, 'black colour mein bata dein');
+    const turns = summarizer.seen[0]?.turns.map((t) => t.text).join(' ') ?? '';
+    expect(turns).toContain('message 8');
+    expect(turns).not.toContain('message 9');
+    expect(turns).not.toContain('imported');
+  });
+
   it('a failed summary changes nothing: the reply is out and all messages stay', async () => {
     const waId = await chatWith(18);
     summarizer.fail = true;

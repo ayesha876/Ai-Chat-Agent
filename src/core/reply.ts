@@ -386,14 +386,18 @@ function recentMessages(convo: Conversation): Promise<HistoryMessage[]> {
 }
 
 /** Price calculator and saved notes of the chat; nothing for a business without a calculator. */
-async function loadQuoteSession(convo: Conversation, businessId: BusinessId): Promise<{ session?: QuoteSession; notes?: string }> {
+async function loadQuoteSession(
+  convo: Conversation,
+  businessId: BusinessId,
+  customerText: string,
+): Promise<{ session?: QuoteSession; notes?: string }> {
   const pricing = pricingOf[businessId];
   if (!pricing) return {};
   const hours = rules.order.draft_expiry_hours;
   const [saved, order] = await Promise.all([conversations.getQuotes(convo.id, businessId, hours), conversations.getOrderDraft(convo.id, hours)]);
   const detailsKnown = missingFields(withPhoneFallback(order ?? {}, convo.waId), requiredFields(businessId)).length === 0;
   return {
-    session: createQuoteSession(pricing, knowledgeText(businessId), saved, detailsKnown),
+    session: createQuoteSession(pricing, knowledgeText(businessId), saved, { detailsKnown, customerText }),
     notes: chatNotes({ order, saved, pricing, summary: convo.summary }),
   };
 }
@@ -431,7 +435,7 @@ export async function replyToCustomer(
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = toChatTurns(rows);
-  const { session, notes } = await loadQuoteSession(convo, businessId);
+  const { session, notes } = await loadQuoteSession(convo, businessId, turnTexts.join('\n'));
   const input = { systemPrompt: systemPrompt(businessId), history, ...(notes && { notes }) };
   const result = await decide(adapters.llm, input, session?.newAttempt);
   if (!result.ok) {

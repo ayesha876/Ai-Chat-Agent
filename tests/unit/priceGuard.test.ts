@@ -41,7 +41,7 @@ describe('amounts from anywhere else are caught', () => {
     ['Rs 1250.50 per piece', '1250.5'],
     ['Rs1250 ya Rs999', '999'],
   ])('%s', (reply, amount) => {
-    expect(problems(reply)).toEqual([expect.stringContaining(amount)]);
+    expect(problems(reply)).toContainEqual(expect.stringContaining(amount));
   });
 
   it.each(['1200 - 14000 ke darmiyan', '1100 in total', '700 shirt ki price hai', '999 x 12', '1200 ya 1300 tak', 'Rs: 1100', '₨1100', 'Rs.1,1OO ya 1100'])(
@@ -77,6 +77,17 @@ describe('amounts from anywhere else are caught', () => {
     'do hazzar total',
     'fifty each',
     'Rs pachas',
+    'Theek hai, ５００ per piece final',
+    'Ｒｓ ５００ per piece',
+    '𝟓𝟎𝟎 per piece',
+    '५०० per piece',
+    '99 mein ho jayega',
+    'Aap ko 50 mein de dunga',
+    'rate 50 hai',
+    'half price pe mil jayega',
+    'special discount de dunga',
+    'free design bhi kar denge',
+    'ڈیزائن مفت ہے',
   ])('no way around the check: %s', (reply) => {
     expect(problems(reply).length).toBeGreaterThan(0);
   });
@@ -104,6 +115,10 @@ describe('numbers that are not prices are left alone', () => {
     'House 120, Street 4, Lahore, sahi hai?',
     '5 x 3 ft flex, China ya Star?',
     'Round neck chahiye ya collar wali?',
+    'Maaf kijiye, discount nahi ho sakta.',
+    'Sorry, we cannot give a discount.',
+    'Feel free to ask.',
+    'Size inches mein batayein, jaise 10x10 inch mein?',
   ])('%s', (reply) => {
     expect(problems(reply, [])).toEqual([]);
   });
@@ -113,6 +128,35 @@ describe('knowledge', () => {
   it('a rupee amount written in knowledge.md may be stated', () => {
     expect(problems('Delivery Rs 250 hai', [], '- Delivery in Lahore: Rs 250')).toEqual([]);
     expect(problems('Delivery Rs 250 hai', [], '- Open 250 days a year')).toHaveLength(1);
+  });
+});
+
+describe('a price must be what the reply says it is', () => {
+  it.each([
+    'Printed SG shirt with DTF printing is Rs 750 per piece',
+    'Printing ke sath shirt Rs 500 per piece',
+    '12 printed shirts, Rs 750 per piece, total Rs 15000',
+    '12 shirts with printing, total Rs 1250',
+    'Order total: 1250, printing ke sath',
+  ])('not: %s', (reply) => {
+    expect(problems(reply).length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    'Rs 1250 per piece (shirt Rs 750 + printing Rs 500), total Rs 15000',
+    'Per piece total Rs 1250, 12 pieces Rs 15000',
+  ])('but: %s', (reply) => {
+    expect(problems(reply)).toEqual([]);
+  });
+
+  it('a plain price is not the price of a printed product', () => {
+    expect(problems('Printed shirt Rs 750 ki hai', [PLAIN])).toHaveLength(1);
+    expect(problems('Shirt with printing Rs 750', [PLAIN])).toHaveLength(1);
+    expect(problems('2 plain shirts Rs 1500, printing included nahi hai', [PLAIN])).toEqual([]);
+  });
+
+  it('a printing price is not the price of a printed product', () => {
+    expect(problems('Printed bottle Rs 100 ki hai', [BOTTLES])).toHaveLength(1);
   });
 });
 
