@@ -1,0 +1,48 @@
+# Rules for the printing business only. Shared rules (handoff, debounce, admin, cost...) are in /rules.yaml.
+
+# Store name that replaces [BRAND] in prompt.md.
+brand_name: Printing Services
+
+# false = the AI does not answer this business's chats: holding reply, then the owner.
+# Stays false until the printing agent is built and tested (phase P3).
+ai_enabled: false
+
+routing:
+  uses_product_codes: false
+  # Clear product words: they route a new chat, and can move a chat here from the other business.
+  strong_keywords:
+    - dtf
+    - sublimation
+    - flex
+    - shirt
+    - shirts
+    - t shirt
+    - mug
+    - mugs
+    - tote
+    - tote bag
+    - sticker
+    - stickers
+    - شرٹ
+    - پرنٹنگ
+  # Words that also appear in other talk ("card payment", "printed tray", "bottle"): they only
+  # route a chat that has no business yet.
+  weak_keywords:
+    - print
+    - printing
+    - uv
+    - cap
+    - caps
+    - bottle
+    - bottles
+    - shield
+    - shields
+    - pen
+    - pens
+    - card
+    - cards
+    - logo
+
+order:
+  # Fields an order needs before it counts as complete (from prompt.md; no address).
+  required_fields: [name, phone, city, product, quantity]

@@ -8,6 +8,8 @@
  * that send fails the command still stands and the failure is logged.
  */
 import type { Adapters } from '../adapters/index.js';
+import { BUSINESS_IDS, type BusinessId } from '../business/ids.js';
+import { requiredFields } from '../business/registry.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import { type Db, withTransaction } from '../db/pool.js';
@@ -23,8 +25,9 @@ import * as replyJobs from '../db/repos/replyJobs.js';
 import * as settings from '../db/repos/settings.js';
 import type { CustomerMessageEvent } from '../webhook/types.js';
 import { type AdminCommand, HELP_TEXT, type NumberCommand, UNKNOWN_REPLY, parseAdminCommand } from './adminCommands.js';
+import { assignBusiness } from './businessRouter.js';
 import { buildCostReport } from './costTracking.js';
-import { returnToAiByCommand, takeByCommand } from './mode.js';
+import { queueUnanswered, returnToAiByCommand, takeByCommand } from './mode.js';
 import { type OrderDraft, missingFields, withPhoneFallback } from './orderExtraction.js';
 import { isServiceWindowOpen } from './windows.js';
 
@@ -67,7 +70,7 @@ async function orderText(c: Conversation, db: Db): Promise<string> {
   const draft = (await conversations.getOrderDraft(c.id, rules.order.draft_expiry_hours, db)) as OrderDraft | null;
   if (draft) {
     // Phone falls back to the WhatsApp number on completion, so it is never really missing.
-    const missing = missingFields(withPhoneFallback(draft, c.waId), rules.order.required_fields);
+    const missing = missingFields(withPhoneFallback(draft, c.waId), requiredFields(c.businessId));
     return missing.length ? `ban raha hai (missing: ${missing.join(', ')})` : 'ban raha hai (sab details aa gayi)';
   }
   const done = await ordersRepo.lastCompletedAt(c.id, db);
@@ -130,6 +133,19 @@ async function onNumber(kind: NumberCommand, number: string, db: Db, now: Date):
   return status(c, db, now);
 }
 
+/** "switch": moves the chat to the other business; an unanswered message is then answered by that one. */
+async function switchBusiness(number: string, to: BusinessId, db: Db, now: Date): Promise<string> {
+  const c = await conversations.findByWaId(number, db);
+  if (!c) return `${number} ka koi chat nahi mila.`;
+  if (c.businessId === to) return `${label(c)} pehle se ${to} mein hai.`;
+  const moved = await assignBusiness(c, to, 'owner', db);
+  if (moved.businessId !== to) return `${label(c)} abhi switch nahi hua. Dobara bhejein.`;
+  // Re-queued, so a reply already being written for the old business is replaced, not sent.
+  if (moved.mode === 'ai') await queueUnanswered(c.id, now, db);
+  const withOwner = moved.mode === 'human' ? ` Chat abhi aap ke paas hai (AI ko dena ho: ai ${c.waId}).` : '';
+  return `${label(c)} ab ${to} mein.${withOwner}`;
+}
+
 async function waiting(db: Db, now: Date): Promise<string> {
   const { total, chats } = await conversations.listOwnerChats(WAITING_LIST_LIMIT, db);
   if (total === 0) return 'Koi chat aap ke paas nahi. Sab AI ke paas hain.';
@@ -140,9 +156,13 @@ async function waiting(db: Db, now: Date): Promise<string> {
 }
 
 async function ordersToday(db: Db, now: Date): Promise<string> {
-  const { orders, pieces } = await ordersRepo.completedToday(now, rules.admin.timezone, db);
-  if (orders === 0) return 'Aaj abhi tak koi order nahi.';
-  return `Aaj ${orders} order${orders === 1 ? '' : 's'}, total ${pieces} piece${pieces === 1 ? '' : 's'}.`;
+  const perBusiness = await ordersRepo.completedToday(now, rules.admin.timezone, db);
+  if (perBusiness.length === 0) return 'Aaj abhi tak koi order nahi.';
+  const count = (o: { orders: number; pieces: number }) =>
+    `${o.orders} order${o.orders === 1 ? '' : 's'}, total ${o.pieces} piece${o.pieces === 1 ? '' : 's'}`;
+  const all = perBusiness.reduce((sum, o) => ({ orders: sum.orders + o.orders, pieces: sum.pieces + o.pieces }), { orders: 0, pieces: 0 });
+  const split = perBusiness.length > 1 ? perBusiness.map((o) => `\n${o.businessId ?? '?'}: ${count(o)}`).join('') : '';
+  return `Aaj ${count(all)}.${split}`;
 }
 
 async function setPaused(paused: boolean, db: Db): Promise<string> {
@@ -163,8 +183,12 @@ export async function executeCommand(cmd: AdminCommand, db: Db, now: Date = new 
     case 'ignore':
     case 'unignore':
       return onNumber(cmd.kind, cmd.number, db, now);
+    case 'switch':
+      return switchBusiness(cmd.number, cmd.business, db, now);
+    case 'bad_business':
+      return `Business samajh nahi aaya. Misal: switch 03001234567 ${BUSINESS_IDS.join(' ya ')}`;
     case 'bad_number':
-      return `Number samajh nahi aaya. Misal: ${cmd.command} 03001234567`;
+      return `Number samajh nahi aaya. Misal: ${cmd.command} 03001234567${cmd.command === 'switch' ? ' printing' : ''}`;
     case 'waiting':
       return waiting(db, now);
     case 'orders_today':

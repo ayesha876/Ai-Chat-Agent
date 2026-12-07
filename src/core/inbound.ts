@@ -7,6 +7,7 @@
  * and Meta's retry processes the message again from scratch.
  */
 import type { Adapters } from '../adapters/index.js';
+import { businessForAd } from '../business/routing.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import { withTransaction } from '../db/pool.js';
@@ -24,6 +25,7 @@ import type {
 } from '../webhook/types.js';
 import { handleAdminMessage } from './admin.js';
 import { type InboundGate, inboundGate } from './audience.js';
+import { assignBusiness } from './businessRouter.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
 import { isInFlight } from './inflight.js';
 import { handleStatus } from './statusEvents.js';
@@ -66,6 +68,9 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         ? new Date(e.timestamp.getTime() + rules.entry_points.free_window_hours * HOUR_MS)
         : null;
       await conversations.setReferral(convo.id, source, e.referral, freeUntil, tx);
+      // An ad listed in a business's ads.yaml decides the business, also for a chat that had another one.
+      const adBusiness = businessForAd(e.referral.source_id);
+      if (adBusiness) await assignBusiness(convo, adBusiness, 'ad', tx);
     }
     // Phase 5B: ignored numbers and saved contacts are stored but not answered; an ad click
     // always makes the number a customer.

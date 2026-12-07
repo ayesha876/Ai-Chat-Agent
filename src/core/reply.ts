@@ -1,7 +1,8 @@
 /**
  * Generates and sends the reply for a customer turn (run by the reply worker after debounce):
- *   no-reply check ("ok"/"thanks" -> read only)
- *   -> handoff rules (rules.yaml; match -> canned holding reply + owner, no LLM call)
+ *   who is writing (core/audience.ts) -> no-reply check ("ok"/"thanks" -> read only)
+ *   -> business by keywords (core/businessRouter.ts) -> handoff rules (rules.yaml; match -> canned holding reply + owner, no LLM call)
+ *   -> still no business: AI check, then one fixed question, then the owner
  *   -> read receipt + typing -> last N messages -> LLM (validated JSON, 1 retry)
  *   -> order plan -> human-like pause -> race guards (incl. 24h window, Phase 7) -> send ONE message
  *   -> store message + order in ONE transaction -> owner alerts / handoff.
@@ -17,18 +18,21 @@
  */
 import type { Adapters } from '../adapters/index.js';
 import { GraphApiError } from '../adapters/messaging/graphClient.js';
+import type { BusinessId } from '../business/ids.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import * as conversations from '../db/repos/conversations.js';
 import type { Conversation } from '../db/repos/conversations.js';
-import { type Db, withTransaction } from '../db/pool.js';
+import { type Db, pool, withTransaction } from '../db/pool.js';
 import { logEventSafe as safeLog } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import { isAiPaused } from '../db/repos/settings.js';
+import type { AudienceVerdict } from '../db/repos/audience.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
 import { decide } from './agent.js';
 import { replyGate, screenTurn } from './audience.js';
+import { isAiEnabled, routeByClassifier, routeByKeywords } from './businessRouter.js';
 import type { AgentDecision } from './agentOutput.js';
 import { humanDelayMs } from './delay.js';
 import { llmCostUsd } from './llmCost.js';
@@ -50,6 +54,9 @@ export const NOT_CUSTOMER_REASON = 'not_customer';
 
 /** Canned holding reply from rules.yaml in the customer's script; empty = hand off silently. */
 const holdingReply = (language: ReplyLanguage): string => rules.handoff_rules.holding_replies[language].trim();
+
+/** The business question is not repeated within this time: an unclear answer goes to the owner. */
+const BUSINESS_QUESTION_MS = 24 * 3_600_000;
 
 /**
  * 'paused': the owner paused the AI ("pause"); the job is kept and runs after "resume".
@@ -129,13 +136,7 @@ async function skipIfNoReplyNeeded(
  * Phase 5B: a personal, supplier or courier contact writing to the business number gets no
  * reply and no read receipt; the chat goes to the owner silently (no alert, never auto-returned).
  */
-async function isNotCustomer(
-  adapters: Adapters,
-  convo: Conversation,
-  turnTexts: readonly string[],
-  replyToWamid: string,
-): Promise<boolean> {
-  const verdict = await screenTurn(adapters.classifier, convo, turnTexts);
+async function isNotCustomer(convo: Conversation, verdict: AudienceVerdict, replyToWamid: string): Promise<boolean> {
   if (verdict.kind === 'customer') return false;
   await conversations.setMode(convo.id, 'human', NOT_CUSTOMER_REASON);
   await safeLog('not_customer', convo.id, { kind: verdict.kind, decidedBy: verdict.decidedBy, replyToWamid });
@@ -317,6 +318,59 @@ async function replyByRule(
   return 'handed_off';
 }
 
+interface Turn {
+  texts: readonly string[];
+  replyToWamid: string;
+  startedAt: number;
+}
+
+/** Nothing could tell which business the customer needs: ask once, then leave it to the owner. */
+async function askBusiness(adapters: Adapters, convo: Conversation, t: Turn, opts: ReplyOptions): Promise<ReplyOutcome> {
+  const language = detectLanguage(t.texts);
+  const askedAt = convo.businessAskedAt?.getTime() ?? 0;
+  if (Date.now() - askedAt < BUSINESS_QUESTION_MS) {
+    const match = { rule: 'business_unclear', reason: 'Not clear if the customer needs wood or printing', phrase: '', language };
+    return replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts);
+  }
+  await showTyping(adapters, convo.id, t.replyToWamid);
+  const sent = await deliver(
+    adapters,
+    {
+      convo,
+      text: rules.routing.question[language],
+      replyToWamid: t.replyToWamid,
+      startedAt: t.startedAt,
+      lastCustomerText: t.texts.at(-1) ?? '',
+      meta: { action: 'ask_business', source: 'routing' },
+      persist: (tx) => conversations.markBusinessAsked(convo.id, tx),
+    },
+    opts,
+  );
+  return 'outcome' in sent ? sent.outcome : 'sent';
+}
+
+/** The fixed steps before the AI: handoff rules, the business, and a business whose AI is off. */
+async function routeOrAnswer(
+  adapters: Adapters,
+  current: Conversation,
+  t: Turn,
+  hint: BusinessId | null | undefined,
+  opts: ReplyOptions,
+): Promise<{ convo: Conversation; businessId: BusinessId } | { outcome: ReplyOutcome }> {
+  const byRule = async (convo: Conversation, match: RuleMatch) => ({
+    outcome: await replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts),
+  });
+  const byKeyword = await routeByKeywords(adapters, current, t.texts);
+  const match = matchHandoffRule(t.texts, rules.handoff_rules.rules);
+  if (match) return byRule(byKeyword, match);
+
+  const convo = await routeByClassifier(adapters, byKeyword, t.texts, hint);
+  if (!convo.businessId) return { outcome: await askBusiness(adapters, convo, t, opts) };
+  if (isAiEnabled(convo)) return { convo, businessId: convo.businessId };
+  const language = detectLanguage(t.texts);
+  return byRule(convo, { rule: `${convo.businessId}_ai_off`, reason: `New ${convo.businessId} enquiry`, phrase: '', language });
+}
+
 export async function replyToCustomer(
   adapters: Adapters,
   conversationId: number,
@@ -325,28 +379,34 @@ export async function replyToCustomer(
 ): Promise<ReplyOutcome> {
   const startedAt = Date.now();
   if (await heldByPause(conversationId, replyToWamid, 'before_llm')) return 'paused';
-  if (await isOwnerHandling(conversationId)) {
+  const current = await conversations.findById(conversationId);
+  if (!current || current.mode !== 'ai') {
     // Owner took over before we even started: skip the LLM call and the read receipt.
     await safeLog('reply_dropped', conversationId, { reason: 'mode_is_human', stage: 'before_llm', replyToWamid });
     return 'dropped';
   }
 
-  const rows = await messages.recentForConversation(conversationId, rules.agent.history_messages);
+  const recent = (businessId: BusinessId | null) =>
+    messages.recentForConversation(conversationId, rules.agent.history_messages, pool, businessId);
+  let rows = await recent(current.businessId);
   const turnTexts = toChatTurns(currentTurn(rows).turn).map((t) => t.text);
   const lastCustomerText = turnTexts.at(-1) ?? '';
-  const convo = await conversations.findById(conversationId);
-  if (!convo) return 'dropped';
-  if (await blockedNumber(convo, replyToWamid, 'before_llm')) return 'dropped';
-  if (await isNotCustomer(adapters, convo, turnTexts, replyToWamid)) return 'not_customer';
+  if (await blockedNumber(current, replyToWamid, 'before_llm')) return 'dropped';
+  const screened = await screenTurn(adapters.classifier, current, turnTexts);
+  if (await isNotCustomer(current, screened.verdict, replyToWamid)) return 'not_customer';
   if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.
   if (await windowClosed(adapters, conversationId, replyToWamid, 'before_llm', lastCustomerText)) return 'window_closed';
-  const match = matchHandoffRule(turnTexts, rules.handoff_rules.rules);
-  if (match) return replyByRule(adapters, convo, match, turnTexts, replyToWamid, startedAt, opts);
+  const turn: Turn = { texts: turnTexts, replyToWamid, startedAt };
+  const routed = await routeOrAnswer(adapters, current, turn, screened.business, opts);
+  if ('outcome' in routed) return routed.outcome;
+  const { convo, businessId } = routed;
+  // Moved to another business: the AI only sees that business's part of the chat.
+  if (businessId !== current.businessId) rows = await recent(businessId);
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = toChatTurns(rows);
-  const result = await decide(adapters.llm, { systemPrompt: systemPrompt(), history });
+  const result = await decide(adapters.llm, { systemPrompt: systemPrompt(businessId), history });
   if (!result.ok) {
     await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures });
     await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText);

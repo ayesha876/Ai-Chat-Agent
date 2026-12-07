@@ -1,4 +1,5 @@
 ﻿/** Data access for messages. The UNIQUE wamid column is what deduplicates Meta retries. */
+import type { BusinessId } from '../../business/ids.js';
 import type { MediaInfo, Pricing } from '../../webhook/types.js';
 import { type Db, pool } from '../pool.js';
 
@@ -18,12 +19,12 @@ export interface NewMessage {
   sentAt: Date;
 }
 
-/** Inserts a message. Returns false if this wamid was already stored (duplicate). */
+/** Inserts a message (with its chat's business). Returns false if this wamid was already stored (duplicate). */
 export async function insertIfNew(m: NewMessage, db: Db = pool): Promise<boolean> {
   const { rowCount } = await db.query(
     `INSERT INTO messages
-       (conversation_id, wamid, direction, sender, origin, type, body, media, context_wamid, raw, sent_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       (conversation_id, wamid, direction, sender, origin, type, body, media, context_wamid, raw, sent_at, business_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT business_id FROM conversations WHERE id = $1))
      ON CONFLICT (wamid) DO NOTHING`,
     [
       m.conversationId,
@@ -55,11 +56,14 @@ export interface HistoryMessage {
  * Meta timestamps have whole-second precision but our own sends have milliseconds, so order by the
  * second first and then by insert order (id); otherwise an owner message in the same second as an
  * AI reply could be sorted before it.
+ * `businessId` limits it to that business's part of the chat (null = not routed yet); undefined = all.
+ * Messages without a business (stored before routing, or by an older version) are always included.
  */
 export async function recentForConversation(
   conversationId: number,
   limit: number,
   db: Db = pool,
+  businessId?: BusinessId | null,
 ): Promise<HistoryMessage[]> {
   const { rows } = await db.query<{
     sender: Sender;
@@ -70,11 +74,11 @@ export async function recentForConversation(
   }>(
     `SELECT sender, type, body, media, sent_at FROM (
        SELECT sender, type, body, media, sent_at, id FROM messages
-        WHERE conversation_id = $1
+        WHERE conversation_id = $1 AND ($3::boolean OR business_id IS NULL OR business_id = $4::text)
         ORDER BY date_trunc('second', sent_at) DESC, id DESC
         LIMIT $2
      ) recent ORDER BY date_trunc('second', sent_at) ASC, id ASC`,
-    [conversationId, limit],
+    [conversationId, limit, businessId === undefined, businessId ?? null],
   );
   return rows.map((r) => ({ sender: r.sender, type: r.type, body: r.body, media: r.media, sentAt: r.sent_at }));
 }

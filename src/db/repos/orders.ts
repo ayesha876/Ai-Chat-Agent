@@ -1,4 +1,5 @@
 /** Completed orders: the outbox the sheet writer drains, and the figures for admin commands. */
+import type { BusinessId } from '../../business/ids.js';
 import type { EntrySource } from '../../core/entrySource.js';
 import type { OrderDraft } from '../../core/orderExtraction.js';
 import { type Db, pool } from '../pool.js';
@@ -7,6 +8,7 @@ export type SheetStatus = 'pending' | 'written' | 'failed';
 
 export interface NewOrder {
   conversationId: number;
+  businessId: BusinessId | null;
   replyWamid: string;
   order: OrderDraft;
   source: EntrySource;
@@ -69,8 +71,8 @@ const toOrder = (r: Row): Order => ({
 export async function insertPending(o: NewOrder, db: Db = pool): Promise<number | null> {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO orders (conversation_id, reply_wamid, name, phone, phone_source, city, address, product,
-                         quantity, source, ad_id, handled_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                         quantity, source, ad_id, handled_by, business_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      ON CONFLICT (reply_wamid) DO NOTHING
      RETURNING id`,
     [
@@ -86,6 +88,7 @@ export async function insertPending(o: NewOrder, db: Db = pool): Promise<number 
       o.source,
       o.adId,
       o.handledBy,
+      o.businessId,
     ],
   );
   return rows[0] ? Number(rows[0].id) : null;
@@ -130,20 +133,28 @@ export async function recordFailure(
   return rows[0]?.sheet_status ?? 'failed';
 }
 
-/** Orders completed since local midnight of `now` in `timeZone`: count and total pieces. */
+export interface OrderCount {
+  businessId: BusinessId | null;
+  orders: number;
+  pieces: number;
+}
+
+/** Orders completed since local midnight of `now` in `timeZone`: count and pieces per business. */
 export async function completedToday(
   now: Date,
   timeZone: string,
   db: Db = pool,
-): Promise<{ orders: number; pieces: number }> {
-  const { rows } = await db.query<{ orders: number; pieces: number }>(
-    `SELECT count(*)::int AS orders, COALESCE(sum(quantity), 0)::int AS pieces
+): Promise<OrderCount[]> {
+  const { rows } = await db.query<OrderCount>(
+    `SELECT business_id AS "businessId", count(*)::int AS orders, COALESCE(sum(quantity), 0)::int AS pieces
        FROM orders
       WHERE created_at >= (date_trunc('day', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2)
-        AND created_at <= $1::timestamptz`,
+        AND created_at <= $1::timestamptz
+      GROUP BY business_id
+      ORDER BY business_id`,
     [now, timeZone],
   );
-  return rows[0] ?? { orders: 0, pieces: 0 };
+  return rows;
 }
 
 /** When this chat's most recent order was completed, or null. */

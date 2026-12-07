@@ -1,18 +1,19 @@
 /** Entry point: builds adapters from .env, starts HTTP server, shuts down cleanly. */
 import { createAdapters } from './adapters/index.js';
 import { createApp } from './app.js';
+import { allBusinesses } from './business/registry.js';
 import { env } from './config/env.js';
 import { rules } from './config/rules.js';
 import { drainBackground } from './core/background.js';
-import { systemPrompt } from './core/prompt.js';
+import { loadSystemPrompts } from './core/prompt.js';
 import { startReplyWorker } from './core/replyWorker.js';
 import { startSheetWriter } from './core/sheetWriter.js';
 import { pool } from './db/pool.js';
 import { seedIgnored } from './db/repos/audience.js';
 import { logger } from './logger.js';
 
-// Fail fast if prompts/sales_agent.md or knowledge/products.md is missing or empty.
-systemPrompt();
+// Fail fast if a business's prompt.md or knowledge.md is missing or empty.
+loadSystemPrompts();
 // Phase 5B: rules.yaml ignore_numbers is only a seed; the database (ignore/unignore) wins.
 try {
   const added = await seedIgnored(rules.audience.ignore_numbers);
@@ -33,7 +34,7 @@ const server = app.listen(env.PORT, () => {
       port: env.PORT,
       messaging: env.MESSAGING_PROVIDER,
       llm: env.LLM_PROVIDER === 'free' ? `free (${env.GEMINI_MODEL})` : env.LLM_PROVIDER,
-      brand: env.BRAND_NAME,
+      businesses: allBusinesses.map((b) => `${b.id} (${b.brandName}, AI ${b.aiEnabled ? 'on' : 'off'})`),
       alerts: env.ALERT_PROVIDER,
       classifier: adapters.classifier.name,
       sheets: env.SHEETS_PROVIDER === 'csv' ? `csv (${env.ORDERS_CSV_PATH})` : env.SHEETS_PROVIDER,

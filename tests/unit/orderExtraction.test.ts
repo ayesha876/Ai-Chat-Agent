@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { requiredFields } from '../../src/business/registry.js';
 import { rules } from '../../src/config/rules.js';
 import {
   fromCustomerText,
@@ -11,7 +12,7 @@ import {
 } from '../../src/core/orderExtraction.js';
 
 const cities = rules.order.cities;
-const required = rules.order.required_fields;
+const required = requiredFields('wood');
 
 describe('normalizePhone', () => {
   it.each([

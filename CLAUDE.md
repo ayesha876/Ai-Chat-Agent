@@ -12,7 +12,8 @@ Businesses: `wood` (The Crafted Wood) and `printing` (Printing Services). Full p
 
 ## Architecture rules
 - One codebase, one server, one database. Each business lives in businesses/<id>/ (prompt.md, knowledge.md, rules.yaml, ads.yaml, pricing.yaml for printing).
-- Every table and every query carries business_id. A conversation is locked to one business once routed.
+- Every table and every query carries business_id. Exceptions: tables about the phone number or the whole system (saved_contacts, ignored_numbers, number_audience, bot_settings, webhook_events, admin_commands, cost_alerts) and reply_jobs (follows its chat).
+- A conversation is locked to one business once routed. It moves only by the other business's ad, clear product words with no order in progress, or the owner's `switch` command.
 - The LLM never calculates prices. Printing prices come only from the quote_price tool (deterministic engine reading pricing.yaml).
 - Any value marked to_confirm or [TO FILL] is unknown: never state it, hand off to the owner.
 - Reply guard: every Rs amount in a reply must match the engine output or knowledge. Otherwise regenerate once, then silent handoff.

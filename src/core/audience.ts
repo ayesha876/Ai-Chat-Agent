@@ -10,10 +10,12 @@
  * In the reply worker (screenTurn, before the no-reply check and the AI), once per number:
  *   stored verdict                 -> reused, nothing runs again
  *   chat the AI already answered   -> customer (chats from before Phase 5B)
- *   customer keyword / product code-> customer (free)
+ *   customer keyword, product code or clear product word of any business -> customer (free)
  *   otherwise ONE classifier call  -> customer / personal / supplier / courier; unclear or error = customer
  */
 import type { ClassifierProvider } from '../adapters/llm/classifier.js';
+import type { BusinessId } from '../business/ids.js';
+import { clearlyNamed } from '../business/routing.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import { type Db, pool } from '../db/pool.js';
@@ -41,12 +43,9 @@ export async function inboundGate(waId: string, fromAd: boolean, adDetail: strin
  * worker, because a reply can also be queued without a new message (auto-return, "ai <number>").
  */
 export async function replyGate(waId: string, db: Db = pool): Promise<InboundGate> {
-  if (await audience.isIgnored(waId, db)) return { reply: false, reason: 'ignored' };
-  if (rules.audience.skip_saved_contacts && (await audience.isSavedContact(waId, db))) {
-    const v = await audience.getVerdict(waId, db);
-    const madeCustomer = v?.kind === 'customer' && (v.decidedBy === 'ad' || v.decidedBy === 'owner');
-    if (!madeCustomer) return { reply: false, reason: 'saved_contact' };
-  }
+  const { ignored, savedContact } = await audience.getBlocks(waId, db);
+  if (ignored) return { reply: false, reason: 'ignored' };
+  if (savedContact && rules.audience.skip_saved_contacts) return { reply: false, reason: 'saved_contact' };
   return { reply: true };
 }
 
@@ -64,22 +63,29 @@ export function customerKeyword(
   return cfg.customer_keywords.find((k) => normalized.some((t) => containsPhrase(t, k))) ?? null;
 }
 
-async function classify(classifier: ClassifierProvider, conversationId: number, texts: readonly string[]): Promise<AudienceVerdict> {
+/** `business` is set only when the classifier ran for this turn (null = it could not tell). */
+export interface ScreenedTurn {
+  verdict: AudienceVerdict;
+  business?: BusinessId | null;
+}
+
+async function classify(classifier: ClassifierProvider, conversationId: number, texts: readonly string[]): Promise<ScreenedTurn> {
   try {
-    const { label, usage } = await classifier.classify(texts, env.BRAND_NAME);
+    const { label, business, usage } = await classifier.classify(texts, env.BRAND_NAME);
     await logEventSafe('audience_classified', conversationId, {
       label,
+      business,
       classifier: classifier.name,
       usage,
       costUsd: usage ? llmCostUsd(usage, rules.cost.llm_rates) : null,
     });
-    if (label === 'customer' || label === 'unclear') return { kind: 'customer', decidedBy: 'classifier', detail: label };
-    return { kind: label, decidedBy: 'classifier', detail: label };
+    const kind = label === 'unclear' ? 'customer' : label;
+    return { verdict: { kind, decidedBy: 'classifier', detail: label }, business };
   } catch (err) {
     // Never leave a possible customer unanswered because the check failed.
     logger.error({ err, conversationId }, 'audience classifier failed: treating as customer');
     await logEventSafe('audience_classifier_failed', conversationId, { error: (err as Error).message });
-    return { kind: 'customer', decidedBy: 'fallback', detail: 'classifier_error' };
+    return { verdict: { kind: 'customer', decidedBy: 'fallback', detail: 'classifier_error' }, business: null };
   }
 }
 
@@ -88,19 +94,19 @@ export async function screenTurn(
   classifier: ClassifierProvider,
   convo: { id: number; waId: string },
   turnTexts: readonly string[],
-): Promise<AudienceVerdict> {
+): Promise<ScreenedTurn> {
   const stored = await audience.getVerdict(convo.waId);
-  if (stored) return stored;
+  if (stored) return { verdict: stored };
 
-  let verdict: AudienceVerdict;
+  let screened: ScreenedTurn;
   if (await messages.hasAiMessage(convo.id)) {
-    verdict = { kind: 'customer', decidedBy: 'existing_chat', detail: null };
+    screened = { verdict: { kind: 'customer', decidedBy: 'existing_chat', detail: null } };
   } else {
-    const keyword = customerKeyword(turnTexts);
-    verdict = keyword
-      ? { kind: 'customer', decidedBy: 'keyword', detail: keyword }
+    const keyword = customerKeyword(turnTexts) ?? clearlyNamed(turnTexts)[0];
+    screened = keyword
+      ? { verdict: { kind: 'customer', decidedBy: 'keyword', detail: keyword } }
       : await classify(classifier, convo.id, turnTexts);
   }
   // Two workers racing on the same number: the first stored verdict wins.
-  return audience.setVerdictIfNew(convo.waId, verdict);
+  return { ...screened, verdict: await audience.setVerdictIfNew(convo.waId, screened.verdict) };
 }

@@ -12,7 +12,7 @@ free message windows.
 ## Features
 
 - **Multilingual replies** in English, Roman Urdu, Urdu script and mixed messages, matching the customer's tone and length.
-- **Product answers** from `knowledge/products.md` (prices, sizes, delivery, COD and return policy).
+- **Product answers** from `businesses/wood/knowledge.md` (prices, sizes, delivery, COD and return policy).
 - **Order capture across turns**: fields are collected over several messages, the phone is normalized, missing fields are flagged to the owner, and completed orders are written to a CSV order sheet.
 - **Invisible owner takeover**: when the owner types in the WhatsApp Business app (Meta coexistence mode), the chat switches to the owner and any pending AI reply is cancelled. Chats return to the AI after a quiet period (configurable).
 - **Handoff rules** (`rules.yaml`): requests for a person, refunds, complaints and wholesale go straight to the owner with a short holding reply, without an LLM call.
@@ -56,8 +56,8 @@ src/
   adapters/          messaging, llm, sheets, alerts
   db/                pool, migrate.ts, migrations/*.sql, repos/
 simulator/           CLI, fake Graph API and Meta-format payload builders
-prompts/             sales_agent.md (system prompt)
-knowledge/           products.md (store catalogue, inserted into the prompt)
+businesses/wood/     prompt.md, knowledge.md (catalogue), rules.yaml, ads.yaml
+businesses/printing/ the same, plus pricing.yaml
 scripts/             db-check, sample-chats, cost-report
 tests/               unit/ (no DB) and integration/ (isolated "test" schema)
 rules.yaml           editable business rules
@@ -152,8 +152,9 @@ npm run typecheck           # TypeScript check
 
 | File | What it controls |
 |---|---|
-| `prompts/sales_agent.md` | The AI's system prompt: language matching, style, honesty, order collection and the JSON output format. `[BRAND]` is replaced with `BRAND_NAME` and the catalogue line with `knowledge/products.md`. |
-| `knowledge/products.md` | The store catalogue the AI answers from: products, codes, sizes, prices, delivery, COD and return policy. HTML comments are stripped before it reaches the AI. |
+| `businesses/<name>/prompt.md` | The AI's system prompt for that business: language matching, style, honesty, order collection and the JSON output format. `[BRAND]` is replaced with `brand_name` from its `rules.yaml` (or `BRAND_NAME`) and the `[loaded from ...]` line with its `knowledge.md`. |
+| `businesses/<name>/rules.yaml`, `ads.yaml` | Routing keywords, required order fields, AI on/off, and the ad IDs of that business. |
+| `businesses/<name>/knowledge.md` | The catalogue the AI answers from: products, codes, sizes, prices, delivery, COD and return policy. HTML comments are stripped before it reaches the AI. |
 | `rules.yaml` | Business rules: ad entry points, agent history and reply delay, debounce timing, no-reply phrases, required order fields, handoff rules and holding replies, auto-return timing, admin timezone, 24h window safety margin, cost tracking rates and free tier alerts. |
 
 Restart the server after editing any of these files.
@@ -175,7 +176,21 @@ Sent from `OWNER_ADMIN_NUMBER` to the business number. Not case sensitive; numbe
 | `cost` | Today's and this month's messages: free vs. billable, free tier used, estimated cost |
 | `ignore <number>` | The AI never answers this number (stored in the database, kept across restarts) |
 | `unignore <number>` | Ends the ignore |
+| `switch <number> wood` / `printing` | Moves the chat to the other business. Keywords cannot move it back for 24 hours |
 | `help` | Show the command list |
+
+## Two businesses on one number
+
+Each new chat is routed once, first match wins:
+
+1. The Facebook / Instagram ad, if its ID is in a business's `ads.yaml`
+2. Free keywords and product codes (`routing` in `businesses/<name>/rules.yaml`)
+3. One short AI check (the same call that decides who is writing)
+4. One fixed question (`routing.question` in `rules.yaml`); if the answer is still unclear, the owner
+
+A routed chat moves only if the customer clicks the other business's ad, clearly names its products with no order in progress, or the owner sends `switch`. If the customer names the other business in any other case, the owner gets one alert. `ai_enabled: false` in a business's `rules.yaml` sends its chats to the owner after a holding reply (printing, until its agent is built).
+
+Updating a running server to this version: stop the server, run `npm run migrate`, then start the new version.
 
 ## Who the bot answers (Phase 5B)
 

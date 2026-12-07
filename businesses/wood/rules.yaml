@@ -1,0 +1,33 @@
+# Rules for the wood business only. Shared rules (handoff, debounce, admin, cost...) are in /rules.yaml.
+
+# Store name that replaces [BRAND] in prompt.md. Empty = BRAND_NAME from .env.
+brand_name:
+
+# false = the AI does not answer this business's chats: holding reply, then the owner.
+ai_enabled: true
+
+routing:
+  # Product codes (P-09, K-12, D-15; pattern in /rules.yaml audience.product_code_pattern) mean this business.
+  uses_product_codes: true
+  # Clear product words: they route a new chat, and can move a chat here from the other business.
+  strong_keywords:
+    - tray
+    - trays
+    - basket
+    - baskets
+    - crate
+    - crates
+    - wooden
+    - ٹرے
+    - باسکٹ
+  # Words that also appear in other talk: they only route a chat that has no business yet.
+  weak_keywords:
+    - wood
+    - lakri
+    - masala
+    - dry fruit
+    - لکڑی
+
+order:
+  # Fields an order needs before it counts as complete.
+  required_fields: [name, phone, city, address, quantity]

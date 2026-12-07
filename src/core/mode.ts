@@ -105,7 +105,7 @@ const debounceWindow = () => ({
 });
 
 /** Queues the normal debounced reply for a customer message nobody answered yet. True if queued. */
-async function queueUnanswered(id: number, now: Date, tx: Db): Promise<boolean> {
+export async function queueUnanswered(id: number, now: Date, tx: Db): Promise<boolean> {
   const wamid = await messages.lastUnansweredCustomerWamid(id, tx);
   if (!wamid) return false;
   await replyJobs.schedule(id, wamid, now, debounceWindow(), tx);

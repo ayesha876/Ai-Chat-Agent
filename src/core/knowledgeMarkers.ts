@@ -1,5 +1,5 @@
 /**
- * knowledge/products.md uses [TO FILL] and [CONFIRM] for info the owner has not given or
+ * businesses/<id>/knowledge.md uses [TO FILL] and [CONFIRM] for info the owner has not given or
  * not confirmed yet. Before the knowledge goes into the prompt, every such value is replaced
  * by UNKNOWN, so the AI never sees it and cannot tell it to a customer (the prompt already
  * says: info not in KNOWLEDGE -> hand off).

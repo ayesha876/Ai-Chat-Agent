@@ -4,6 +4,12 @@ import { type Db, pool } from '../pool.js';
 
 export type EventKind =
   | 'mode_change'
+  | 'business_routed'
+  | 'business_switched'
+  | 'business_set_by_owner'
+  | 'business_classified'
+  | 'business_classifier_failed'
+  | 'business_mention'
   | 'duplicate_ignored'
   | 'admin_message'
   | 'owner_echo_ignored'
@@ -69,9 +75,19 @@ export async function logEvent(
   db: Db = pool,
 ): Promise<void> {
   logger.info({ kind, conversationId, ...data }, kind);
-  await db.query('INSERT INTO event_log (conversation_id, kind, data) VALUES ($1, $2, $3)', [
-    conversationId,
-    kind,
-    JSON.stringify(data),
-  ]);
+  await db.query(
+    `INSERT INTO event_log (conversation_id, kind, data, business_id)
+     VALUES ($1, $2, $3, (SELECT business_id FROM conversations WHERE id = $1))`,
+    [conversationId, kind, JSON.stringify(data)],
+  );
+}
+
+/** True if this chat already has an event of this kind in the last `hours`. */
+export async function hasRecentEvent(kind: EventKind, conversationId: number, hours: number, db: Db = pool): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM event_log
+      WHERE conversation_id = $1 AND kind = $2 AND created_at > now() - make_interval(hours => $3) LIMIT 1`,
+    [conversationId, kind, hours],
+  );
+  return (rowCount ?? 0) > 0;
 }

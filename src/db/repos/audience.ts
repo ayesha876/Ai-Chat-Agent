@@ -24,9 +24,19 @@ export async function removeSavedContact(waId: string, db: Db = pool): Promise<v
   await db.query('DELETE FROM saved_contacts WHERE wa_id = $1', [waId]);
 }
 
-export async function isSavedContact(waId: string, db: Db = pool): Promise<boolean> {
-  const { rowCount } = await db.query('SELECT 1 FROM saved_contacts WHERE wa_id = $1', [waId]);
-  return rowCount === 1;
+/**
+ * Why this number may not be answered, in one round trip (checked twice per reply). A saved contact
+ * that an ad or the owner made a customer does not count as a saved contact.
+ */
+export async function getBlocks(waId: string, db: Db = pool): Promise<{ ignored: boolean; savedContact: boolean }> {
+  const { rows } = await db.query<{ ignored: boolean; saved_contact: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM ignored_numbers WHERE wa_id = $1 AND ignored) AS ignored,
+            EXISTS (SELECT 1 FROM saved_contacts WHERE wa_id = $1)
+              AND NOT EXISTS (SELECT 1 FROM number_audience
+                               WHERE wa_id = $1 AND kind = 'customer' AND decided_by IN ('ad', 'owner')) AS saved_contact`,
+    [waId],
+  );
+  return { ignored: rows[0]?.ignored ?? false, savedContact: rows[0]?.saved_contact ?? false };
 }
 
 // ---- audience verdict (decided once per number) ----

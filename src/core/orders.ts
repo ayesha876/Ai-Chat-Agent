@@ -11,6 +11,7 @@
  *   notifyOrder() after commit: owner alert for an order the AI closed too early
  */
 import type { Adapters } from '../adapters/index.js';
+import { requiredFields } from '../business/registry.js';
 import { rules } from '../config/rules.js';
 import type { Db } from '../db/pool.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -61,7 +62,7 @@ export async function planOrder(
     return sameDraft(merged, existing) ? NONE : { kind: 'draft', draft: merged };
   }
   const order = withPhoneFallback(merged, convo.waId);
-  const missing = missingFields(order, rules.order.required_fields);
+  const missing = missingFields(order, requiredFields(convo.businessId));
   return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', order };
 }
 
@@ -86,6 +87,7 @@ export async function saveOrder(convo: Conversation, plan: OrderPlan, replyWamid
       await ordersRepo.insertPending(
         {
           conversationId: convo.id,
+          businessId: convo.businessId,
           replyWamid,
           order: plan.order,
           source: convo.entrySource,

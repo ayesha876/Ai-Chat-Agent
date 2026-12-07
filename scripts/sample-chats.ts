@@ -12,7 +12,7 @@
  * default; SAMPLE_CHATS_LLM=free uses Gemini (GEMINI_API_KEY), SAMPLE_CHATS_LLM=mock spends nothing.
  * Run: npx tsx scripts/sample-chats.ts            (all 15)
  *      npx tsx scripts/sample-chats.ts M1,M3      (only some chats)
- * Prices in replies are checked against knowledge/products.md; tokens and cost are totalled at the end.
+ * Prices in replies are checked against businesses/wood/knowledge.md; tokens and cost are totalled at the end.
  */
 import type { Server } from 'node:http';
 
@@ -168,7 +168,7 @@ const PAUSE_MS = env.LLM_PROVIDER === 'free' ? 13_000 : 0;
 
 /** Every price listed in the catalog ("- 18x18: 2100" -> 2100). */
 const CATALOG_PRICES = new Set(
-  [...readFileSync('knowledge/products.md', 'utf8').matchAll(/^- [^:\n]+:\s*([\d,]+)\s*$/gm)].map((m) => Number(m[1]?.replace(/,/g, ''))),
+  [...readFileSync('businesses/wood/knowledge.md', 'utf8').matchAll(/^- [^:\n]+:\s*([\d,]+)\s*$/gm)].map((m) => Number(m[1]?.replace(/,/g, ''))),
 );
 /** Price-like numbers in a reply (sizes like 18x18, cm values and phone numbers removed). */
 function pricesIn(reply: string): number[] {
@@ -185,6 +185,8 @@ const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID,
 
 await pool.query('DROP SCHEMA IF EXISTS "test" CASCADE');
 await runMigrations('test');
+// These are wood chats: skip the "wooden items or printing?" routing.
+await pool.query(`ALTER TABLE "test".conversations ALTER COLUMN business_id SET DEFAULT 'wood'`);
 const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
 const baseAdapters = createAdapters();
 /** Counts every LLM call (retries included) for the token and cost totals. */

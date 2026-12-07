@@ -172,3 +172,18 @@ problems (a health claim not in KNOWLEDGE; return policy misstated). This checks
    is a heuristic.
 
 To check the script itself without spending quota: `SAMPLE_CHATS_LLM=mock npx tsx scripts/sample-chats.ts B1,O1,N1`.
+
+## Printing P1: two businesses on one number (manual checks)
+
+Before: stop the server, run `npm run migrate` (adds `business_id`, existing chats become wood), start it again.
+Use a new customer number for each check, not a saved contact.
+
+| # | Send | Expected |
+|---|---|---|
+| P1-1 | "K-12 kitne ka hai?" | Wood AI answers |
+| P1-2 | "shirt par DTF karwana hai" | Holding reply, owner alert "New printing enquiry" (printing AI is off until P3) |
+| P1-3 | "salam", then "wooden items chahiye" | The fixed question, then the wood AI |
+| P1-4 | "salam", then another unclear message | The fixed question, then holding reply and owner alert |
+| P1-5 | Wood chat with an order started, then "mug bhi milega?" | Chat stays wood, the owner gets one alert with the `switch` command |
+| P1-6 | Owner: `switch <number> printing` | Confirmation; the chat is now printing |
+| P1-7 | Owner: `orders today` | Total, split per business when both have orders |

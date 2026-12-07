@@ -4,7 +4,9 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseEnv } from '../../src/config/env.js';
 import { markUnknownInfo } from '../../src/core/knowledgeMarkers.js';
-import { BRAND_PLACEHOLDER, KNOWLEDGE_PLACEHOLDER, buildSystemPrompt } from '../../src/core/prompt.js';
+import { BRAND_PLACEHOLDER, buildSystemPrompt } from '../../src/core/prompt.js';
+
+const KNOWLEDGE_PLACEHOLDER = '[loaded from knowledge/products.md]';
 
 const dir = mkdtempSync(join(tmpdir(), 'prompt-test-'));
 function file(name: string, text: string): string {
@@ -15,8 +17,8 @@ function file(name: string, text: string): string {
 
 describe('buildSystemPrompt', () => {
   it('uses the real prompt file unchanged except the two placeholders', () => {
-    const raw = readFileSync(resolve('prompts/sales_agent.md'), 'utf8');
-    const built = buildSystemPrompt({ brandName: 'Glow & Co $1' });
+    const raw = readFileSync(resolve('businesses/wood/prompt.md'), 'utf8');
+    const built = buildSystemPrompt('wood', { brandName: 'Glow & Co $1' });
 
     expect(built).not.toContain(BRAND_PLACEHOLDER);
     expect(built).not.toContain(KNOWLEDGE_PLACEHOLDER);
@@ -24,7 +26,7 @@ describe('buildSystemPrompt', () => {
     // The whole knowledge file (whatever catalog it holds) is inserted, minus HTML comments,
     // with [TO FILL] / [CONFIRM] values replaced by UNKNOWN.
     const knowledge = markUnknownInfo(
-      readFileSync(resolve('knowledge/products.md'), 'utf8')
+      readFileSync(resolve('businesses/wood/knowledge.md'), 'utf8')
         .replace(/^﻿/, '')
         .replace(/<!--[\s\S]*?-->/g, '')
         .trim(),
@@ -40,27 +42,36 @@ describe('buildSystemPrompt', () => {
   });
 
   it('defaults the brand to BRAND_NAME ("Test Store" when not set)', () => {
-    expect(buildSystemPrompt()).toContain('sales assistant for Test Store.');
+    expect(buildSystemPrompt('wood')).toContain('sales assistant for Test Store.');
+  });
+
+  it('builds the printing prompt from its own files only', () => {
+    const built = buildSystemPrompt('printing');
+    expect(built).toContain('sales assistant for Printing Services.');
+    expect(built).toContain('# PRINTING SERVICES: KNOWLEDGE');
+    expect(built).not.toContain('[loaded from');
+    expect(built).not.toContain('P-09');
+    expect(buildSystemPrompt('wood')).not.toContain('PRINTING SERVICES');
   });
 
   it('fails clearly when a file is missing, empty, or only comments', () => {
     const prompt = file('p.md', `Hi [BRAND]\nKNOWLEDGE\n${KNOWLEDGE_PLACEHOLDER}\n`);
-    expect(() => buildSystemPrompt({ promptPath: join(dir, 'nope.md') })).toThrow(/Could not read system prompt/);
-    expect(() => buildSystemPrompt({ promptPath: prompt, knowledgePath: file('e.md', '  \n') })).toThrow(/is empty/);
-    expect(() => buildSystemPrompt({ promptPath: prompt, knowledgePath: file('c.md', '<!-- only a note -->') })).toThrow(
+    expect(() => buildSystemPrompt('wood', { promptPath: join(dir, 'nope.md') })).toThrow(/Could not read system prompt/);
+    expect(() => buildSystemPrompt('wood', { promptPath: prompt, knowledgePath: file('e.md', '  \n') })).toThrow(/is empty/);
+    expect(() => buildSystemPrompt('wood', { promptPath: prompt, knowledgePath: file('c.md', '<!-- only a note -->') })).toThrow(
       /no content outside comments/,
     );
   });
 
   it('fails when the prompt has no knowledge placeholder', () => {
     expect(() =>
-      buildSystemPrompt({ promptPath: file('nok.md', 'Hi [BRAND]'), knowledgePath: file('k.md', 'Price 100') }),
+      buildSystemPrompt('wood', { promptPath: file('nok.md', 'Hi [BRAND]'), knowledgePath: file('k.md', 'Price 100') }),
     ).toThrow(/missing the line/);
   });
 
   it('strips a BOM', () => {
     const p = file('bom.md', `﻿Hi [BRAND]\n${KNOWLEDGE_PLACEHOLDER}`);
-    expect(buildSystemPrompt({ promptPath: p, knowledgePath: file('k2.md', 'X'), brandName: 'B' })).toBe('Hi B\nX');
+    expect(buildSystemPrompt('wood', { promptPath: p, knowledgePath: file('k2.md', 'X'), brandName: 'B' })).toBe('Hi B\nX');
   });
 });
 

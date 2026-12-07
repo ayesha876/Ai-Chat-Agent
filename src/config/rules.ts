@@ -1,6 +1,6 @@
 /**
- * Loads and validates rules.yaml. Business rules live in that file so the owner
- * can change them without touching code. Each phase extends the schema.
+ * Loads and validates rules.yaml (rules shared by all businesses), so the owner can change them
+ * without touching code. Rules of one business: businesses/<id>/rules.yaml (business/registry.ts).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -49,9 +49,15 @@ const rulesSchema = z.object({
     phrases: z.array(z.string().trim().min(1)).max(500),
   }),
   order: z.object({
-    required_fields: z.array(z.enum(['name', 'phone', 'city', 'address', 'quantity', 'product'])).min(1),
     draft_expiry_hours: z.number().positive().max(24 * 30),
     cities: z.array(z.string().trim().min(2)).max(500),
+  }),
+  routing: z.object({
+    question: z.object({
+      english: z.string().trim().min(1),
+      roman_urdu: z.string().trim().min(1),
+      urdu: z.string().trim().min(1),
+    }),
   }),
   handoff_rules: z.object({
     rules: z

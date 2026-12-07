@@ -19,7 +19,7 @@ const envSchema = z
     PORT: z.coerce.number().int().positive().default(3000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
-    /** Replaces [BRAND] in prompts/sales_agent.md at load time. */
+    /** Replaces [BRAND] in the prompt of a business without its own brand_name (wood). */
     BRAND_NAME: z.string().trim().min(1).default('Test Store'),
 
     MESSAGING_PROVIDER: z.enum(['simulator', 'meta_test', 'meta_live']).default('simulator'),

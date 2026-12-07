@@ -31,9 +31,16 @@ export async function resetDb(): Promise<void> {
   await runMigrations('test');
 }
 
-export async function setup(): Promise<{ app: Express; graph: FakeGraph; adapters: Adapters }> {
+/**
+ * `newChats`: 'wood' (default) = every chat is already a wood chat, as before the printing business;
+ * 'unrouted' = new chats have no business yet, as in production (tests of the routing itself).
+ */
+export async function setup(
+  newChats: 'wood' | 'unrouted' = 'wood',
+): Promise<{ app: Express; graph: FakeGraph; adapters: Adapters }> {
   requireDb();
   await resetDb();
+  if (newChats === 'wood') await pool.query(`ALTER TABLE "test".conversations ALTER COLUMN business_id SET DEFAULT 'wood'`);
   const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
   const adapters = createAdapters();
   const app = createApp(adapters);

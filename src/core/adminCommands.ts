@@ -4,8 +4,10 @@
  *   ai <number> | take <number> | status <number> | waiting | orders today | pause | resume | help
  *   cost (Phase 7, approved by the owner 2026-11-09)
  *   ignore <number> | unignore <number> (Phase 5B, approved plan 2026-12-04)
+ *   switch <number> wood|printing (printing plan A1)
  * Case insensitive; extra spaces are ignored; numbers in any format (0300..., 92300..., +92 300-...).
  */
+import { BUSINESS_IDS, type BusinessId, toBusinessId } from '../business/ids.js';
 import { normalizePhone } from './orderExtraction.js';
 
 export type NumberCommand = 'ai' | 'take' | 'status' | 'ignore' | 'unignore';
@@ -14,8 +16,11 @@ export type PlainCommand = 'waiting' | 'orders_today' | 'pause' | 'resume' | 'co
 export type AdminCommand =
   | { kind: NumberCommand; number: string }
   | { kind: PlainCommand }
+  | { kind: 'switch'; number: string; business: BusinessId }
+  /** "switch" without a known business name at the end. */
+  | { kind: 'bad_business' }
   /** A number command whose number is missing or unreadable. */
-  | { kind: 'bad_number'; command: NumberCommand }
+  | { kind: 'bad_number'; command: NumberCommand | 'switch' }
   | { kind: 'unknown' };
 
 const NUMBER_COMMANDS: readonly NumberCommand[] = ['ai', 'take', 'status', 'ignore', 'unignore'];
@@ -53,6 +58,12 @@ export function parseAdminCommand(text: string): AdminCommand {
   if (plain) return { kind: plain };
 
   const [word = '', ...rest] = normalized.split(' ');
+  if (word === 'switch') {
+    const business = toBusinessId(rest.at(-1));
+    if (!business) return { kind: 'bad_business' };
+    const target = parseNumberArg(rest.slice(0, -1).join(' '));
+    return target ? { kind: 'switch', number: target, business } : { kind: 'bad_number', command: 'switch' };
+  }
   const command = NUMBER_COMMANDS.find((c) => c === word);
   if (!command) return { kind: 'unknown' };
   const number = parseNumberArg(rest.join(' '));
@@ -72,6 +83,7 @@ export const HELP_TEXT = [
   'cost - aaj aur is mahine ka message kharcha',
   'ignore <number> - is number ko AI kabhi jawab nahi dega',
   'unignore <number> - ignore khatam',
+  `switch <number> ${BUSINESS_IDS.join('|')} - chat doosre business mein`,
   'help - yeh list',
 ].join('\n');
 

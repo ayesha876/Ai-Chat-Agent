@@ -1,4 +1,5 @@
 /** Data access for conversations (one row per customer chat). Pass a transaction client as `db` when needed. */
+import type { BusinessId } from '../../business/ids.js';
 import type { EntrySource } from '../../core/entrySource.js';
 import type { Referral } from '../../webhook/types.js';
 import { type Db, pool } from '../pool.js';
@@ -8,6 +9,9 @@ export type Mode = 'ai' | 'human';
 export interface Conversation {
   id: number;
   waId: string;
+  /** null = not routed to a business yet. */
+  businessId: BusinessId | null;
+  businessAskedAt: Date | null;
   customerName: string | null;
   mode: Mode;
   modeReason: string | null;
@@ -22,6 +26,8 @@ export interface Conversation {
 interface Row {
   id: string;
   wa_id: string;
+  business_id: BusinessId | null;
+  business_asked_at: Date | null;
   customer_name: string | null;
   mode: Mode;
   mode_reason: string | null;
@@ -37,6 +43,8 @@ function toConversation(r: Row): Conversation {
   return {
     id: Number(r.id),
     waId: r.wa_id,
+    businessId: r.business_id,
+    businessAskedAt: r.business_asked_at,
     customerName: r.customer_name,
     mode: r.mode,
     modeReason: r.mode_reason,
@@ -89,6 +97,38 @@ export async function findByWaId(waId: string, db: Db = pool): Promise<Conversat
 export async function findById(id: number, db: Db = pool): Promise<Conversation | null> {
   const { rows } = await db.query<Row>('SELECT * FROM conversations WHERE id = $1', [id]);
   return rows[0] ? toConversation(rows[0]) : null;
+}
+
+/**
+ * Routes (from = null) or moves the chat to a business, only if it still belongs to `from`. False if not.
+ * The customer's unanswered messages and everything stored before routing move with it; messages
+ * already answered keep their business. Moving drops the other business's unfinished order.
+ */
+export async function setBusiness(id: number, from: BusinessId | null, to: BusinessId, db: Db): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE conversations
+        SET business_id = $3,
+            order_draft = CASE WHEN $2::text IS NULL THEN order_draft END,
+            order_draft_updated_at = CASE WHEN $2::text IS NULL THEN order_draft_updated_at END,
+            updated_at = now()
+      WHERE id = $1 AND business_id IS NOT DISTINCT FROM $2::text`,
+    [id, from, to],
+  );
+  if (rowCount !== 1) return false;
+  await db.query(
+    `UPDATE messages SET business_id = $2
+      WHERE conversation_id = $1
+        AND (business_id IS NULL
+             OR (sender = 'customer'
+                 AND id > COALESCE((SELECT max(id) FROM messages WHERE conversation_id = $1 AND sender <> 'customer'), 0)))`,
+    [id, to],
+  );
+  return true;
+}
+
+/** The "wooden items or printing?" question was sent in this chat. */
+export async function markBusinessAsked(id: number, db: Db = pool): Promise<void> {
+  await db.query('UPDATE conversations SET business_asked_at = now(), updated_at = now() WHERE id = $1', [id]);
 }
 
 export async function setReferral(

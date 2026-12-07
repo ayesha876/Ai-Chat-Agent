@@ -18,10 +18,11 @@ export interface PricedMessage {
 export async function record(m: PricedMessage, db: Db = pool): Promise<void> {
   await db.query(
     `INSERT INTO message_costs
-       (wamid, conversation_id, recipient, billable, pricing_model, category, type, subtype, priced_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (wamid, conversation_id, recipient, billable, pricing_model, category, type, subtype, priced_at, business_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (SELECT business_id FROM conversations WHERE id = $2))
      ON CONFLICT (wamid) DO UPDATE SET
        conversation_id = COALESCE(message_costs.conversation_id, EXCLUDED.conversation_id),
+       business_id = COALESCE(message_costs.business_id, EXCLUDED.business_id),
        billable = EXCLUDED.billable,
        pricing_model = EXCLUDED.pricing_model,
        category = EXCLUDED.category,

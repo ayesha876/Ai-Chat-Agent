@@ -1,4 +1,5 @@
-# Business rules. Edit freely; the server reads this file at startup.
+# Rules shared by all businesses. Edit freely; the server reads this file at startup.
+# Rules of one business (keywords, required order fields) are in businesses/<name>/rules.yaml.
 # Phase 1: "entry_points". Phase 2: "agent". Phase 3: "debounce", "no_reply", "order".
 # Phase 4: "handoff_rules", "mode". Phase 5: "admin". Phase 5B: "audience". Phase 7: "windows", "cost".
 
@@ -62,8 +63,6 @@ no_reply:
     - جی
 
 order:
-  # Fields an order needs before it counts as complete.
-  required_fields: [name, phone, city, address, quantity]
   # An unfinished order untouched this long is dropped (the customer starts fresh).
   draft_expiry_hours: 72
   # Cities recognised directly from the customer's text (in addition to what the AI extracts).
@@ -88,6 +87,14 @@ order:
     - Okara
     - Wah Cantt
     - Rahim Yar Khan
+
+routing:
+  # Both businesses share one number. Sent when neither the ad, the keywords nor the AI check can
+  # tell which one the customer needs (no LLM call). Still unclear after the answer -> the owner.
+  question:
+    english: Are you looking for wooden items or printing?
+    roman_urdu: Aap ko wooden items chahiye ya printing?
+    urdu: آپ کو لکڑی کی چیزیں چاہییں یا پرنٹنگ؟
 
 handoff_rules:
   # Checked on every customer turn BEFORE the AI (no LLM call, guaranteed behaviour).

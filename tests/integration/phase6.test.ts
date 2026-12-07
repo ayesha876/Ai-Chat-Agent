@@ -167,7 +167,7 @@ describe('orders outbox: saved with the confirmation', () => {
       order: { name: 'X' },
       source: 'organic',
       adId: null,
-      handledBy: 'ai',
+      handledBy: 'ai', businessId: 'wood',
     });
     expect(again).toBeNull();
     expect(await orderRows(waId)).toHaveLength(1);
