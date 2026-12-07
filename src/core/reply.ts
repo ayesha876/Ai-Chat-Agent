@@ -28,7 +28,7 @@ import { isAiPaused } from '../db/repos/settings.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
 import { decide } from './agent.js';
-import { screenTurn } from './audience.js';
+import { replyGate, screenTurn } from './audience.js';
 import type { AgentDecision } from './agentOutput.js';
 import { humanDelayMs } from './delay.js';
 import { llmCostUsd } from './llmCost.js';
@@ -45,10 +45,10 @@ import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Canned holding reply from rules.yaml in the customer's script; empty = hand off silently. */
 /** mode_reason for chats of personal / supplier / courier contacts (never auto-returned). */
 export const NOT_CUSTOMER_REASON = 'not_customer';
 
+/** Canned holding reply from rules.yaml in the customer's script; empty = hand off silently. */
 const holdingReply = (language: ReplyLanguage): string => rules.handoff_rules.holding_replies[language].trim();
 
 /**
@@ -147,6 +147,14 @@ async function isOwnerHandling(conversationId: number): Promise<boolean> {
   return !c || c.mode !== 'ai';
 }
 
+/** Ignored number or saved contact: never answered, however the reply was queued. True if blocked. */
+async function blockedNumber(convo: Conversation, replyToWamid: string, stage: string): Promise<boolean> {
+  const gate = await replyGate(convo.waId);
+  if (gate.reply) return false;
+  await safeLog('reply_dropped', convo.id, { reason: gate.reason, stage, replyToWamid });
+  return true;
+}
+
 /** Owner paused the AI for every chat: hold this turn (nothing sent, the job stays queued). */
 async function heldByPause(conversationId: number, replyToWamid: string, stage: string): Promise<boolean> {
   if (!(await isAiPaused())) return false;
@@ -180,6 +188,7 @@ async function stopBeforeSend(adapters: Adapters, d: Delivery, opts: ReplyOption
     await safeLog('reply_dropped', convo.id, { reason: 'mode_is_human', stage: 'before_send', replyToWamid });
     return 'dropped';
   }
+  if (await blockedNumber(convo, replyToWamid, 'before_send')) return 'dropped';
   if (opts.isCurrent && !(await opts.isCurrent())) {
     await safeLog('reply_superseded', convo.id, { replyToWamid });
     return 'superseded';
@@ -327,6 +336,7 @@ export async function replyToCustomer(
   const lastCustomerText = turnTexts.at(-1) ?? '';
   const convo = await conversations.findById(conversationId);
   if (!convo) return 'dropped';
+  if (await blockedNumber(convo, replyToWamid, 'before_llm')) return 'dropped';
   if (await isNotCustomer(adapters, convo, turnTexts, replyToWamid)) return 'not_customer';
   if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.

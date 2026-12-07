@@ -16,7 +16,7 @@
 import type { ClassifierProvider } from '../adapters/llm/classifier.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
-import type { Db } from '../db/pool.js';
+import { type Db, pool } from '../db/pool.js';
 import * as audience from '../db/repos/audience.js';
 import type { AudienceVerdict } from '../db/repos/audience.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
@@ -29,11 +29,19 @@ import { containsPhrase } from './ruleEngine.js';
 export type InboundGate = { reply: true } | { reply: false; reason: 'ignored' | 'saved_contact' };
 
 export async function inboundGate(waId: string, fromAd: boolean, adDetail: string | null, db: Db): Promise<InboundGate> {
-  if (await audience.isIgnored(waId, db)) return { reply: false, reason: 'ignored' };
-  if (fromAd) {
+  if (fromAd && !(await audience.isIgnored(waId, db))) {
     await audience.markCustomer(waId, 'ad', adDetail, db);
     return { reply: true };
   }
+  return replyGate(waId, db);
+}
+
+/**
+ * May the bot answer this number at all? Checked when a message arrives AND again in the reply
+ * worker, because a reply can also be queued without a new message (auto-return, "ai <number>").
+ */
+export async function replyGate(waId: string, db: Db = pool): Promise<InboundGate> {
+  if (await audience.isIgnored(waId, db)) return { reply: false, reason: 'ignored' };
   if (rules.audience.skip_saved_contacts && (await audience.isSavedContact(waId, db))) {
     const v = await audience.getVerdict(waId, db);
     const madeCustomer = v?.kind === 'customer' && (v.decidedBy === 'ad' || v.decidedBy === 'owner');

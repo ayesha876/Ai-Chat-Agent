@@ -59,6 +59,16 @@ async function syncContacts(items: P.ContactSyncInput[]): Promise<void> {
   await drainBackground();
 }
 
+/** The owner was quiet for 3 hours: the chat returns to the AI and its queued reply job runs. */
+async function autoReturnAndReply(waId: string): Promise<void> {
+  const { runAutoReturn } = await import('../../src/core/mode.js');
+  const { processDueJobs } = await import('../../src/core/replyWorker.js');
+  await runAutoReturn(new Date(Date.now() + 3 * 3_600_000));
+  expect(await convo(waId)).toMatchObject({ mode: 'ai', mode_reason: 'auto_return' });
+  expect(await processDueJobs(adapters, new Date(Date.now() + 4 * 3_600_000))).toBeGreaterThanOrEqual(1);
+  await drainBackground();
+}
+
 function build(): void {
   classifier = new MockClassifier();
   adapters = { ...createAdapters(), llm, classifier };
@@ -193,6 +203,45 @@ describe('Phase 5B approved tests', () => {
     const { runAutoReturn } = await import('../../src/core/mode.js');
     await runAutoReturn(new Date(Date.now() + 3 * 3_600_000)); // 3 hours of owner silence
     expect(await convo(waId)).toMatchObject({ mode: 'human', mode_reason: 'not_customer' });
+  });
+
+  it('a saved contact is not answered when the chat auto-returns after the owner goes quiet', async () => {
+    const waId = nextNumber();
+    await syncContacts([{ phone: waId, action: 'add', name: 'Ammi' }]);
+    await postSigned(app, P.ownerEcho(ids, { to: waId, body: 'ji ammi' }));
+    await drainBackground();
+    await says(waId, 'price pooch rahi thi khala'); // left unanswered by the owner
+    await autoReturnAndReply(waId);
+    expect(repliesTo(waId)).toEqual([]);
+    expect(llm.calls).toBe(0);
+    expect(classifier.calls).toBe(0);
+  });
+
+  it('an ignored number is not answered when the chat auto-returns', async () => {
+    const waId = nextNumber();
+    await admin(`ignore ${waId}`);
+    await postSigned(app, P.ownerEcho(ids, { to: waId, body: 'baad mein baat karte hain' }));
+    await drainBackground();
+    await says(waId, 'K-12 kitne ka hai?');
+    await autoReturnAndReply(waId);
+    expect(repliesTo(waId)).toEqual([]);
+    expect(llm.calls).toBe(0);
+  });
+
+  it('a number ignored while the reply is being written gets nothing', async () => {
+    const waId = nextNumber();
+    const original = llm.complete;
+    llm.complete = async (input) => {
+      await audience.setIgnored(waId, true);
+      return original(input);
+    };
+    try {
+      await says(waId, 'K-12 kitne ka hai?');
+    } finally {
+      llm.complete = original;
+    }
+    expect(llm.calls).toBe(1);
+    expect(repliesTo(waId)).toEqual([]);
   });
 
   it('a chat the AI already answered before Phase 5B is a customer without any check', async () => {
