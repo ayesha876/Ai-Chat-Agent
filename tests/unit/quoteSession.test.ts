@@ -33,9 +33,9 @@ function scripted(steps: Step[]): LLMProvider & { inputs: CompletionInput[] } {
   };
 }
 
-async function turn(steps: Step[], saved: unknown[] = []) {
+async function turn(steps: Step[], saved: unknown[] = [], detailsKnown = true) {
   const llm = scripted(steps);
-  const session = createQuoteSession(pricing as NonNullable<typeof pricing>, '', saved);
+  const session = createQuoteSession(pricing as NonNullable<typeof pricing>, '', saved, detailsKnown);
   const result = await decide(llm, { systemPrompt: 'S', history: [] }, session.newAttempt);
   return { llm, result, outcome: result.ok ? session.outcome(result.decision) : null };
 }
@@ -86,6 +86,30 @@ describe('prices in replies', () => {
   });
 });
 
+describe('promising to check', () => {
+  it.each([
+    'Theek hai, 12x12 inch ke hisab se total check kar raha hoon, ek second.',
+    'One moment, let me check the price.',
+    'ایک منٹ، چیک کر کے بتاتا ہوں۔',
+  ])('is refused, because no second message would follow: %s', async (reply) => {
+    const { result, llm } = await turn([{ out: { reply } }, { calls: [SHIRTS], out: { reply: 'Total Rs 15000' } }]);
+    expect(result).toMatchObject({ ok: true, attempts: 2, decision: { reply: 'Total Rs 15000' } });
+    expect(llm.inputs[1]?.correction).toContain('quote_price');
+  });
+
+  it.each([
+    'Print ka size batayein taake final price check kar sakoon.',
+    'Size kya hai? Phir check kar ke batata hoon.',
+  ])('asking for a detail is fine: %s', async (reply) => {
+    expect((await turn([{ out: { reply } }])).result).toMatchObject({ ok: true, attempts: 1 });
+  });
+
+  it('is fine in a handoff', async () => {
+    const out = { reply: 'Ek minute, check kar ke batata hoon.', action: 'handoff' as const };
+    expect((await turn([{ out }])).result).toMatchObject({ ok: true, attempts: 1 });
+  });
+});
+
 describe('the owner has to price it', () => {
   it('becomes a handoff even if the model forgets to hand off', async () => {
     const { outcome } = await turn([{ calls: [MANY], out: { reply: 'Ji ho jayega' } }]);
@@ -130,6 +154,14 @@ describe('order complete', () => {
     expect((await turn([{ out }, { out }], saved)).result).toMatchObject({ ok: false, reason: 'price_guard' });
   });
 
+  it('is refused in the turn that gives the last detail: the customer confirms the full order first', async () => {
+    const ask = { reply: '12 shirts, total Rs 15000, Ali, Lahore. Confirm kar dein?', order };
+    const { result, llm, outcome } = await turn([{ out: done }, { out: ask }], [SHIRTS], false);
+    expect(llm.inputs[1]?.correction).toContain('confirm');
+    expect(result).toMatchObject({ ok: true, attempts: 2 });
+    expect(outcome?.ordered).toBeUndefined();
+  });
+
   it('works when the model asks the calculator again for exactly this order', async () => {
     const two = [SHIRTS, { ...SHIRTS, print_type: 'sublimation' }];
     const { outcome } = await turn([{ out: done }, { calls: [SHIRTS], out: done }], two);
@@ -143,7 +175,7 @@ describe('chat notes', () => {
     expect(notes).not.toContain('\n');
     expect(JSON.parse(notes ?? '')).toEqual({
       order: { city: 'Lahore' },
-      quotes: [{ ...SHIRTS, per_piece: 1250, order_total: 15000 }],
+      quotes: [{ ...SHIRTS, per_piece: { plain: 750, printing: 500, total: 1250 }, order_total: 15000 }],
       summary: 'Wants black shirts.',
     });
   });

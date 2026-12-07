@@ -108,7 +108,10 @@ describe('printing chats', () => {
     expect(await savedQuotes(waId)).toEqual([SHIRTS]);
 
     const order = { name: 'Ali', city: 'Lahore', product: 'SG shirt, black', quantity: 12, quoted_total: 1 };
-    await says(waId, 'Ali, Lahore, confirm', { reply: 'Order confirm, total Rs 15000.', action: 'order_complete', order });
+    const done = { reply: 'Order confirm, total Rs 15000.', action: 'order_complete', order };
+    const ask = { reply: '12 shirts, total Rs 15000, Ali, Lahore. Confirm kar dein?', order };
+    expect(await says(waId, 'Ali, Lahore', done, ask)).toBe(ask.reply); // too early: the customer has not confirmed yet
+    await says(waId, 'Ji confirm', done);
     expect(JSON.parse(llm.inputs[1]?.notes ?? '{}')).toMatchObject({ quotes: [{ ...SHIRTS, order_total: 15000 }] });
     const rows = await q('SELECT * FROM orders o JOIN conversations c ON c.id = o.conversation_id WHERE c.wa_id = $1', [waId]);
     expect(rows).toHaveLength(1);

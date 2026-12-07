@@ -85,6 +85,11 @@ describe('matchHandoffRule (rules.yaml handoff_rules)', () => {
 });
 
 describe('detectLanguage (for canned replies)', () => {
+  it.each(['20 PVC cards chahiye, dono taraf UV print', 'Kal tak urgent 5 mugs mil jayenge?'])(
+    'Roman Urdu with many English product words: %s',
+    (text) => expect(detectLanguage([text])).toBe('roman_urdu'),
+  );
+
   it.each([
     [['I want a refund please'], 'english'],
     [['mujhe refund chahiye'], 'roman_urdu'],

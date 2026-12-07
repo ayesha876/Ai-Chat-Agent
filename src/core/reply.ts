@@ -20,6 +20,7 @@
 import type { Adapters } from '../adapters/index.js';
 import { GraphApiError } from '../adapters/messaging/graphClient.js';
 import type { BusinessId } from '../business/ids.js';
+import { requiredFields } from '../business/registry.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -43,6 +44,7 @@ import { beginSend } from './inflight.js';
 import { type ReplyLanguage, detectLanguage } from './language.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
+import { missingFields, withPhoneFallback } from './orderExtraction.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
 import { notifyWindowClosed } from './ownerNotices.js';
 import { knowledgeText, systemPrompt } from './prompt.js';
@@ -389,8 +391,9 @@ async function loadQuoteSession(convo: Conversation, businessId: BusinessId): Pr
   if (!pricing) return {};
   const hours = rules.order.draft_expiry_hours;
   const [saved, order] = await Promise.all([conversations.getQuotes(convo.id, businessId, hours), conversations.getOrderDraft(convo.id, hours)]);
+  const detailsKnown = missingFields(withPhoneFallback(order ?? {}, convo.waId), requiredFields(businessId)).length === 0;
   return {
-    session: createQuoteSession(pricing, knowledgeText(businessId), saved),
+    session: createQuoteSession(pricing, knowledgeText(businessId), saved, detailsKnown),
     notes: chatNotes({ order, saved, pricing, summary: convo.summary }),
   };
 }

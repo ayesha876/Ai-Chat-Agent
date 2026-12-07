@@ -17,6 +17,10 @@ const MAX_SAVED_QUOTES = 3;
 /** A handoff never mentions who takes over. */
 const MENTIONS_OWNER_RE = /\b(?:owner|malik|maalik|boss|manager|agent|team|staff|transfer)\b|مالک|ٹیم/iu;
 
+/** "Let me check": the customer would wait for a second message that never comes. */
+const PROMISES_TO_CHECK_RE =
+  /\b(?:ek|aik|one|1)\s+(?:sec|second|min|minute|moment)\b|\blet me check\b|\bcheck\s+(?:kar|kr)\s+(?:ke|k|raha|rahi|rha|rhi)\b|ایک\s+(?:منٹ|سیکنڈ)|چیک\s+کر\s+(?:کے|رہا|رہی)/iu;
+
 type OkCall = QuoteCall & { quote: QuoteOk };
 const isOk = (c: QuoteCall): c is OkCall => c.quote.status === 'ok';
 
@@ -71,7 +75,13 @@ function orderProblem(decision: AgentDecision, active: readonly OkCall[]): strin
   return null;
 }
 
-export function createQuoteSession(pricing: Pricing, knowledge: string, saved: readonly unknown[]): QuoteSession {
+/** `detailsKnown`: every order detail was already known before this turn, so the customer can be confirming now. */
+export function createQuoteSession(
+  pricing: Pricing,
+  knowledge: string,
+  saved: readonly unknown[],
+  detailsKnown: boolean,
+): QuoteSession {
   const earlier = recalculate(saved, pricing);
   let tool: QuoteTool = createQuoteTool(pricing);
   const usedNow = () => tool.calls().length > 0;
@@ -80,9 +90,17 @@ export function createQuoteSession(pricing: Pricing, knowledge: string, saved: r
   const lastQuote = () => tool.calls().at(-1)?.quote;
   const statesPrice = (reply: string) => checkReplyPrices(reply, [], knowledge).length > 0;
 
+  const isOnlyAPromise = (reply: string) => PROMISES_TO_CHECK_RE.test(reply) && !/[?؟]/u.test(reply) && !statesPrice(reply);
+
   function check(decision: AgentDecision): string[] {
     // Handoffs are checked in outcome(): their fixed holding reply needs no second attempt.
     if (decision.action === 'handoff' || lastQuote()?.status === 'needs_owner') return [];
+    if (decision.action === 'order_complete' && !detailsKnown) {
+      return ['the customer has not confirmed yet: repeat the full order with its total, ask them to confirm, and use action "reply"'];
+    }
+    if (isOnlyAPromise(decision.reply)) {
+      return ['do not promise to check, no second message follows: call quote_price now and give the price, ask for the missing detail, or hand off'];
+    }
     const problems = checkReplyPrices(decision.reply, allowed(), knowledge);
     const mustMatch = decision.action === 'order_complete' || (!usedNow() && fromModelOrder(decision.order).quantity !== undefined);
     const order = mustMatch && (decision.action === 'order_complete' || statesPrice(decision.reply)) ? orderProblem(decision, active()) : null;
@@ -130,7 +148,7 @@ export interface ChatMemory {
 export function chatNotes({ order, saved, pricing, summary }: ChatMemory): string | undefined {
   const quotes = recalculate(saved, pricing).map(({ input, quote }) => ({
     ...quoteInputSchema.parse(input),
-    per_piece: quote.per_piece.total,
+    per_piece: quote.per_piece,
     order_total: quote.order_total,
   }));
   const notes = { ...(order && { order }), ...(quotes.length > 0 && { quotes }), ...(summary && { summary }) };

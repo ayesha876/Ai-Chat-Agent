@@ -28,6 +28,20 @@ describe('quote_price tool', () => {
     }
   });
 
+  it('says which products need no size: exactly those the engine prices without one', () => {
+    const { definition } = tool();
+    const list = /never ask for a size for: ([^.]+)\./.exec(definition.description)?.[1]?.split(', ') ?? [];
+    const noSize = Object.keys(pricing.products).filter((product) =>
+      definition.input_schema.properties.print_type.enum.some((print_type) => {
+        const quote = quotePrice({ product, print_type, qty: 1 }, pricing);
+        return quote.status === 'ok' || (quote.status === 'needs_owner' && quote.printing_only !== undefined);
+      }),
+    );
+    expect(list.sort()).toEqual(noSize.sort());
+    expect(list).toEqual(expect.arrayContaining(['mug_inner', 'bottle', 'pen']));
+    expect(list).not.toContain('sg_shirt');
+  });
+
   it('is identical every time, so the prompt cache keeps working', () => {
     expect(JSON.stringify(tool().definition)).toBe(JSON.stringify(tool().definition));
   });

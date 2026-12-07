@@ -10,7 +10,7 @@ const ROMAN_URDU = new Set(
     'hai hain ka ki ke ko se mein main mai mujhe mujhy aap ap apka apki kya kia nahi nahin hoga hogi hoon hun ho ' +
     'kar karein karna karni karo kitne kitna kitni kab kahan chahiye bhai bhi aur ya ji jee theek thik acha accha ' +
     'wala wali bata bataiye shukriya hum sakte sakta raha rahi abhi phir lekin tak liye dein diya mera meri mere ' +
-    'yeh ye wo woh baat paise wapas jaldi kyun kyu'
+    'yeh ye wo woh baat paise wapas jaldi kyun kyu dono taraf kal mil jayega jayegi jayenge sirf karwana karwani batayein'
   ).split(' '),
 );
 

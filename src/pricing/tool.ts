@@ -3,7 +3,7 @@
  * engine answers. The definition contains names, never prices, and is the same on every call so
  * the prompt cache stays valid.
  */
-import type { Pricing } from './config.js';
+import type { Pricing, Product } from './config.js';
 import { type Quote, quotePrice } from './engine.js';
 
 /** Words for print_type; the engine decides which product accepts which. */
@@ -49,12 +49,20 @@ export interface QuoteTool {
   calls(): readonly QuoteCall[];
 }
 
+/** One price per piece whatever the size, so asking for a size would only delay the customer. */
+function needsNoSize(product: Product, pricing: Pricing): boolean {
+  if ('price_with_uv_print' in product) return true;
+  if ('rate' in product) return false;
+  return product.print.every((key) => pricing.print_rates[key]?.per === 'piece');
+}
+
 function buildDefinition(pricing: Pricing): QuoteToolDefinition {
   const products = Object.entries(pricing.products);
+  const noSize = products.filter(([, p]) => needsNoSize(p, pricing)).map(([id]) => id);
   const names = products.map(([id, p]) => `${id} = ${p.name}`).join('; ');
   return {
     name: 'quote_price',
-    description: DESCRIPTION,
+    description: `${DESCRIPTION} The price does not depend on the print size, so never ask for a size for: ${noSize.join(', ')}.`,
     strict: true,
     input_schema: {
       type: 'object',

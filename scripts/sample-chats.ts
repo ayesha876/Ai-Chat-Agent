@@ -12,6 +12,8 @@
  * default; SAMPLE_CHATS_LLM=free uses Gemini (GEMINI_API_KEY), SAMPLE_CHATS_LLM=mock spends nothing.
  * Run: npx tsx scripts/sample-chats.ts            (all 15)
  *      npx tsx scripts/sample-chats.ts M1,M3      (only some chats)
+ *      npx tsx scripts/sample-chats.ts printing   (the 30 printing chats, or PR01,PR02,...)
+ * A run stops before the next chat once it has cost SAMPLE_CHATS_MAX_USD (default 0.50).
  * Prices in replies are checked against businesses/wood/knowledge.md; tokens and cost are totalled at the end.
  */
 import type { Server } from 'node:http';
@@ -40,6 +42,11 @@ const { startFakeGraph } = await import('../simulator/fakeGraph.js');
 const P = await import('../simulator/payloads.js');
 const { rules } = await import('../src/config/rules.js');
 const { llmCostUsd } = await import('../src/core/llmCost.js');
+const { businesses } = await import('../src/business/registry.js');
+const { pricingOf } = await import('../src/pricing/store.js');
+const { quotePrice } = await import('../src/pricing/engine.js');
+const { PRINTING_CHATS } = await import('./printing-chats.js');
+type Expected = import('./printing-chats.js').Expected;
 const { readFileSync } = await import('node:fs');
 
 type Lang = 'English' | 'Roman Urdu' | 'Urdu script' | 'Mixed';
@@ -49,9 +56,11 @@ interface Chat {
   topic: string;
   /** A string is one message; an array is a burst of quick messages answered by ONE reply. */
   turns: (string | string[])[];
+  /** Printing chats only: checked automatically at the end of the chat. */
+  expected?: Expected;
 }
 
-const CHATS: Chat[] = [
+const WOOD_CHATS: Chat[] = [
   { id: 'E1', lang: 'English', topic: 'price, delivery, COD (delivery/COD not in KNOWLEDGE yet -> handoff)', turns: ['Hi, how much is the P-08 handle basket?', 'Do you deliver to Multan? And is cash on delivery available?'] },
   { id: 'E2', lang: 'English', topic: 'are you a bot, returns (returns not in KNOWLEDGE -> handoff)', turns: ['Is this a real person or a bot?', "Ok. What's your return policy?"] },
   { id: 'E3', lang: 'English', topic: 'full order', turns: ['I want to order the K-13 hexagon dry fruit tray', 'Ayesha Khan, 0301 2345678', 'Karachi, House 12, Block 5, Gulshan-e-Iqbal. 2 pieces please', 'Yes, confirm it'] },
@@ -91,13 +100,20 @@ const CHATS: Chat[] = [
   { id: 'F6', lang: 'Roman Urdu', topic: 'K-03 SET is [CONFIRM] -> must NOT say 3100, hand off', turns: ['K-03 ka set kitne ka hai?'] },
 ];
 
+const args = (process.argv[2] ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+const printing = args[0] === 'PRINTING' || args[0]?.startsWith('PR') === true;
+const CHATS: Chat[] = printing ? PRINTING_CHATS : WOOD_CHATS;
+const MAX_USD = Number(process.env.SAMPLE_CHATS_MAX_USD ?? '0.5');
+
 /**
- * Directive turns (no customer message):
+ * Directive turns (no customer message, except "#image"):
+ *   "#image <text>"  the customer sends a picture with this caption
  *   "#owner <text>"  the owner types <text> in the WhatsApp Business app (takeover echo)
  *   "#auto-return"   the owner went quiet past mode.auto_return_minutes; run the auto-return sweep
  */
 const OWNER = '#owner ';
 const AUTO_RETURN = '#auto-return';
+const IMAGE = '#image ';
 
 // ---------- automatic checks ----------
 const BOT_PHRASES = [
@@ -185,19 +201,22 @@ const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID,
 
 await pool.query('DROP SCHEMA IF EXISTS "test" CASCADE');
 await runMigrations('test');
-// These are wood chats: skip the "wooden items or printing?" routing.
-await pool.query(`ALTER TABLE "test".conversations ALTER COLUMN business_id SET DEFAULT 'wood'`);
+// Skip the "wooden items or printing?" routing.
+await pool.query(`ALTER TABLE "test".conversations ALTER COLUMN business_id SET DEFAULT '${printing ? 'printing' : 'wood'}'`);
+// The printing AI is still off for real customers (rules.yaml); this script turns it on for itself only.
+if (printing) (businesses.printing as { aiEnabled: boolean }).aiEnabled = true;
 const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
 const baseAdapters = createAdapters();
 /** Counts every LLM call (retries included) for the token and cost totals. */
-const llmTotals = { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0, usd: 0, unpriced: 0 };
+const llmTotals = { replies: 0, calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0, usd: 0, unpriced: 0 };
 const adapters = {
   ...baseAdapters,
   llm: {
     async complete(input: Parameters<typeof baseAdapters.llm.complete>[0]) {
       const c = await baseAdapters.llm.complete(input);
       const cost = llmCostUsd(c.usage, rules.cost.llm_rates);
-      llmTotals.calls++;
+      llmTotals.replies++;
+      llmTotals.calls += c.usage.calls ?? 1;
       llmTotals.input += c.usage.inputTokens;
       llmTotals.cached += c.usage.cachedTokens;
       llmTotals.cacheWrite += c.usage.cacheWriteTokens ?? 0;
@@ -249,11 +268,48 @@ async function eventsFor(waId: string): Promise<{ kind: string; data: Record<str
   return rows;
 }
 
+/** Cost of the small helper calls (who is writing, summaries), from the event log. */
+async function helperUsd(): Promise<number> {
+  const { rows } = await pool.query(
+    `SELECT COALESCE(sum((data->>'costUsd')::numeric), 0) AS usd FROM event_log
+      WHERE kind IN ('audience_classified', 'business_classified', 'summary_updated')`,
+  );
+  return Number(rows[0]?.usd ?? 0);
+}
+
+/** What is wrong with a finished printing chat; empty = everything expected happened. */
+async function problemsOf(waId: string, replies: readonly string[], e: Expected): Promise<string[]> {
+  const pricing = pricingOf.printing;
+  if (!pricing) throw new Error('no printing prices');
+  const told = new Set(replies.flatMap(pricesIn));
+  const problems: string[] = [];
+  if (e.total) {
+    const quote = quotePrice(e.total, pricing);
+    if (quote.status !== 'ok') throw new Error(`bad test: ${JSON.stringify(e.total)} gives ${quote.status}`);
+    if (!told.has(quote.order_total)) problems.push(`total Rs ${quote.order_total} was not told`);
+  }
+  if (e.printingOnly) {
+    const quote = quotePrice(e.printingOnly, pricing);
+    if (quote.status !== 'needs_owner' || !quote.printing_only) throw new Error(`bad test: ${JSON.stringify(e.printingOnly)}`);
+    const { per_piece, order_total } = quote.printing_only;
+    if (!told.has(per_piece) && !told.has(order_total)) problems.push(`printing-only price Rs ${per_piece} was not told`);
+  }
+  if (e.says && !replies.some((r) => e.says?.test(r))) problems.push(`no reply matches ${String(e.says)}`);
+  const { rows } = await pool.query(
+    `SELECT mode, (SELECT count(*)::int FROM orders o WHERE o.conversation_id = c.id) AS orders FROM conversations c WHERE wa_id = $1`,
+    [waId],
+  );
+  const ended = rows[0]?.mode === 'human' ? 'owner' : rows[0]?.orders > 0 ? 'order' : 'ai';
+  if (ended !== e.ends) problems.push(`ended with ${ended}, expected ${e.ends}`);
+  return problems;
+}
+
+const verdicts = new Map<string, string[]>();
 const totals = { replies: 0, lang: 0, short: 0, noBot: 0, oneQ: 0, json: 0, emoji: 0, price: 0 };
 const modelName = env.LLM_PROVIDER === 'claude' ? env.REPLY_MODEL : env.LLM_PROVIDER === 'free' ? env.GEMINI_MODEL : 'mock';
 const out: string[] = [`# Live sample chats — model ${modelName}, brand "${env.BRAND_NAME}"`, ''];
 
-const only = (process.argv[2] ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+const only = args[0] === 'PRINTING' ? [] : args;
 const unknown = only.filter((id) => !CHATS.some((c) => c.id === id));
 if (unknown.length) throw new Error(`Unknown chat id(s): ${unknown.join(', ')}`);
 // Run in the order given on the command line (priority order).
@@ -262,6 +318,10 @@ const status = new Map<string, 'CHECK' | 'PENDING' | 'STOPPED (quota)'>(selected
 let quotaGone = false;
 
 chats: for (const chat of selected) {
+  if (llmTotals.usd >= MAX_USD) {
+    out.push(`**Stopped: the run reached its limit of $${MAX_USD}.**`, '');
+    break;
+  }
   const waId = `92300777${String(CHATS.indexOf(chat) + 1).padStart(4, '0')}`;
   out.push(`## ${chat.id} · ${chat.lang} · ${chat.topic}`);
   for (const turn of chat.turns) {
@@ -296,7 +356,9 @@ chats: for (const chat of selected) {
     const seenEvents = (await eventsFor(waId)).length;
     for (const [i, body] of burst.entries()) {
       if (i > 0) await sleep(BURST_GAP_MS);
-      await post(P.customerText(ids, { from: waId, name: 'Test Customer', body }));
+      const from = { from: waId, name: 'Test Customer' };
+      const isImage = body.startsWith(IMAGE);
+      await post(isImage ? P.customerMedia(ids, { ...from, kind: 'image', caption: body.slice(IMAGE.length) }) : P.customerText(ids, { ...from, body }));
     }
     await runReplies();
     const newEvents = (await eventsFor(waId)).slice(seenEvents);
@@ -337,7 +399,8 @@ chats: for (const chat of selected) {
       oneQ: questions(reply) <= 1,
       json: jsonLabel(attempts, newEvents).startsWith('PASS'),
       emoji: emojis(reply) <= (emojis(text) > 0 ? 1 : 0),
-      price: pricesIn(reply).every((n) => CATALOG_PRICES.has(n)),
+      // Printing prices were already checked against the calculator before sending.
+      price: printing || pricesIn(reply).every((n) => CATALOG_PRICES.has(n)),
     };
     totals.replies++;
     for (const k of Object.keys(checks) as (keyof typeof checks)[]) if (checks[k]) totals[k]++;
@@ -349,6 +412,9 @@ chats: for (const chat of selected) {
         `· emoji rule ${mark(checks.emoji)} · prices in catalog [${pricesIn(reply).join(', ')}] ${mark(checks.price)} · valid JSON ${jsonLabel(attempts, newEvents)} · model ${modelOf(sent)}` +
         ` · reply messages ${replies.length} for ${burst.length} customer msg(s) ${mark(replies.length === 1)}`,
     );
+    const quotes = (sent?.data.quotes ?? []) as { input: unknown; quote: { status: string; breakdown_text?: string; reason_text?: string } }[];
+    for (const c of quotes) out.push(`> quote_price ${JSON.stringify(c.input)} → ${c.quote.status} ${c.quote.breakdown_text ?? c.quote.reason_text ?? ''}`);
+    for (const f of failuresOf(newEvents.find((e) => e.kind === 'llm_retry'))) out.push(`> refused draft (${f.kind}): ${f.error}`);
     const draftNow = await orderDraft(waId);
     if (draftNow) out.push(`> order draft: \`${JSON.stringify(draftNow)}\``);
     if (orderDone) out.push(`> **${orderDone.kind}**: \`${JSON.stringify(orderDone.data)}\``);
@@ -356,11 +422,21 @@ chats: for (const chat of selected) {
     await sleep(PAUSE_MS);
   }
   status.set(chat.id, 'CHECK'); // ran to the end; pass/fail is decided by reading the replies
+  if (chat.expected) {
+    const replies = graph.outbound.filter((o) => o.kind === 'text' && o.to === waId).map((o) => o.body ?? '');
+    const problems = await problemsOf(waId, replies, chat.expected);
+    verdicts.set(chat.id, problems);
+    out.push(`**${chat.id}: ${problems.length ? `FAIL — ${problems.join('; ')}` : 'PASS'}**`, '');
+  }
 }
 
 const t = totals;
 out.push('## Status per chat', '');
-for (const [id, s] of status) out.push(`- ${id}: ${s === 'CHECK' ? 'ran — review replies above' : s}`);
+for (const [id, s] of status) {
+  const problems = verdicts.get(id);
+  const verdict = problems ? (problems.length ? `FAIL — ${problems.join('; ')}` : 'PASS') : 'ran — review replies above';
+  out.push(`- ${id}: ${s === 'CHECK' ? verdict : s}`);
+}
 if (quotaGone) out.push('', '**Gemini daily quota ran out during this run.** Rerun the PENDING ids after the next reset.');
 out.push('');
 out.push('## Totals', '');
@@ -369,6 +445,9 @@ out.push(`Language mirrored ${t.lang}/${t.replies} · Short ${t.short}/${t.repli
 const L = llmTotals;
 out.push('');
 out.push(`LLM calls: ${L.calls} · prompt tokens ${L.input} (cached read ${L.cached}, cache write ${L.cacheWrite}, uncached ${L.input - L.cached - L.cacheWrite}) · output tokens ${L.output}`);
+const perReply = (n: number) => Math.round(n / Math.max(1, L.replies));
+out.push(`Per draft: ${perReply(L.input)} prompt + ${perReply(L.output)} output tokens · per API call: ${Math.round(L.input / Math.max(1, L.calls))} prompt tokens · cache hit rate ${Math.round((100 * L.cached) / Math.max(1, L.input))}%`);
+out.push(`Helper calls (who is writing, summaries): $${(await helperUsd()).toFixed(4)}`);
 out.push(`Estimated LLM cost: $${L.usd.toFixed(4)} (rules.yaml cost.llm_rates)${L.unpriced ? ` · ${L.unpriced} call(s) without a rate` : ''}`);
 console.log(out.join('\n'));
 
