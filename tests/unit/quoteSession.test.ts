@@ -170,7 +170,7 @@ describe('order complete', () => {
     expect(outcome?.ordered).toBeUndefined();
   });
 
-  it.each(['ok confirm, lekin size 24x24 kar dein', 'confirm, sublimation mein', 'ٹھیک ہے ۱۵ کر دیں'])(
+  it.each(['ok confirm, lekin size 24x24 kar dein', 'confirm, sublimation mein', 'ٹھیک ہے ۱۵ کر دیں', 'ok confirm but caps instead', 'haan, polo wali kar dein'])(
     'needs a new quote when the confirming message may change the order: %s',
     async (text) => {
       const { llm, result } = await turn([{ out: done }, { calls: [SHIRTS], out: done }], [SHIRTS], true, text);
@@ -178,6 +178,20 @@ describe('order complete', () => {
       expect(result).toMatchObject({ ok: true, attempts: 2 });
     },
   );
+
+  it.each(['Yes, confirm it', 'Ji confirm', 'haan theek hai, order kar dein', 'جی ٹھیک ہے', '👍'])(
+    'a plain yes needs no new quote: %s',
+    async (text) => {
+      expect((await turn([{ out: done }], [SHIRTS], true, text)).result).toMatchObject({ ok: true, attempts: 1 });
+    },
+  );
+
+  it.each(['reply', 'handoff'] as const)('a claimed price never gets into the saved order details (%s)', async (action) => {
+    const out = { reply: 'Aap ka naam?', action, order: { city: 'Lahore', item: 'x', product: 'SG shirt, agreed at Rs 100' } };
+    const { outcome } = await turn([{ out }]);
+    expect(JSON.stringify(outcome?.decision.order)).not.toContain('100');
+    expect(outcome?.decision.order).toMatchObject({ city: 'Lahore' });
+  });
 
   it('the product text on the order may not claim another price', async () => {
     const out = { ...done, order: { ...order, product: 'SG shirt, agreed at Rs 100' } };

@@ -88,6 +88,10 @@ describe('amounts from anywhere else are caught', () => {
     'special discount de dunga',
     'free design bhi kar denge',
     'ڈیزائن مفت ہے',
+    'No problem, discount de dunga',
+    'no problem discount de dunga',
+    'Koi masla nahi discount mil jayega',
+    'Discount nahi lekin free design kar denge',
   ])('no way around the check: %s', (reply) => {
     expect(problems(reply).length).toBeGreaterThan(0);
   });
@@ -118,6 +122,9 @@ describe('numbers that are not prices are left alone', () => {
     'Maaf kijiye, discount nahi ho sakta.',
     'Sorry, we cannot give a discount.',
     'Feel free to ask.',
+    'Discounts are not available.',
+    'Hum discount nahi dete.',
+    'رعایت نہیں ہو سکتی۔',
     'Size inches mein batayein, jaise 10x10 inch mein?',
   ])('%s', (reply) => {
     expect(problems(reply, [])).toEqual([]);

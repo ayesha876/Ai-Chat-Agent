@@ -30,7 +30,13 @@ const STATED_TOTAL_RE = new RegExp(
 );
 /** Offers nobody approved. */
 const HALF_PRICE_RE = /\bhalf[\s-]price\b|\ba+dh[iay]\s+(?:price|qeemat|keemat|rate)\b|آدھی\s+قیمت/iu;
-const OFFER_RE = /\bdiscount|\bmu+fa?t\b|\bfree\s+(?:design|delivery|shipping|print|piece|shirt|mug|of\b)|مفت|رعایت|ڈسکاؤنٹ/iu;
+const OFFER = String.raw`(?:\bdiscount\w*|\bmu+fa?t\b|\bfree\s+(?:design|delivery|shipping|print|piece|shirt|mug|of\b)\w*|مفت|رعایت|ڈسکاؤنٹ)`;
+const OFFER_RE = new RegExp(OFFER, 'iu');
+/** "discount nahi", "cannot give a discount": only a refusal right next to the offer counts. */
+const REFUSAL_RE = new RegExp(
+  String.raw`${OFFER}\s+(?:\p{L}+\s+)?(?:nahi|nahin|not|نہیں)(?!\p{L})|\b(?:cannot|can not|can['’]t|do not|don['’]t|never)\s+(?:\p{L}+\s+){0,2}${OFFER}|\bno\s+${OFFER}`,
+  'giu',
+);
 const NEGATION_RE = /\b(?:nahi|nahin|nai|no|not|cannot|never)\b|n['’]t\b|نہیں/iu;
 /** Discounts do not exist here, so no percentage may be promised. */
 const PERCENT_RE = /%|٪|\bper\s?cent|\bfe+sad\b|\bfi\s?sad\b|فیصد/iu;
@@ -138,8 +144,7 @@ function wrongTotals(text: string, quotes: readonly Quote[]): number[] {
 }
 
 function offersDiscount(text: string): boolean {
-  const sentences = text.split(/[.!?۔؟\n]/u);
-  return PERCENT_RE.test(text) || HALF_PRICE_RE.test(text) || sentences.some((s) => OFFER_RE.test(s) && !NEGATION_RE.test(s));
+  return PERCENT_RE.test(text) || HALF_PRICE_RE.test(text) || OFFER_RE.test(text.replace(REFUSAL_RE, ' '));
 }
 
 /** Returns what is wrong with the prices in this reply; empty = it may be sent. */

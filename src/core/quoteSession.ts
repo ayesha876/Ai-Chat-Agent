@@ -81,8 +81,24 @@ export interface CustomerTurn {
   customerText: string;
 }
 
-/** A number or a printing type in the confirming message may change the order. */
-const MAY_CHANGE_ORDER_RE = /\p{Nd}|\b(?:dtf|sublimation|uv)\b|ڈی\s?ٹی\s?ایف|سبلی/iu;
+/** A message of only these words confirms the order as it is; anything else may change it. */
+const CONFIRMING_WORDS = new Set(
+  (
+    'yes yeah yep ok okay confirm confirmed it the order please pls done sure fine good correct right thanks thank you ' +
+    'ji jee g haan han haa theek thik hai sahi kar kr karo karein dein den do dain krdo krdein bilkul acha accha shukriya bhai final ' +
+    'جی ہاں ٹھیک ہے کر دیں کنفرم آرڈر بالکل شکریہ صحیح'
+  ).split(' '),
+);
+const onlyConfirms = (text: string): boolean => (text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).every((w) => CONFIRMING_WORDS.has(w));
+
+const claimsPrice = (order: AgentDecision['order']): string[] => checkReplyPrices(fromModelOrder(order).product ?? '', [], '');
+
+/** The order details are saved from every reply, so a product text with a price in it is left out. */
+function withoutClaimedPrice(decision: AgentDecision): AgentDecision {
+  if (claimsPrice(decision.order).length === 0) return decision;
+  const { product: _claimed, ...order } = fromModelOrder(decision.order);
+  return { ...decision, order: { ...order } };
+}
 
 export function createQuoteSession(
   pricing: Pricing,
@@ -106,7 +122,7 @@ export function createQuoteSession(
     if (decision.action === 'order_complete' && !detailsKnown) {
       return ['the customer has not confirmed yet: repeat the full order with its total, ask them to confirm, and use action "reply"'];
     }
-    if (decision.action === 'order_complete' && !usedNow() && MAY_CHANGE_ORDER_RE.test(customerText)) {
+    if (decision.action === 'order_complete' && !usedNow() && !onlyConfirms(customerText)) {
       return ['the last message may change the order: call quote_price again with the final details'];
     }
     if (isOnlyAPromise(decision.reply)) {
@@ -115,8 +131,8 @@ export function createQuoteSession(
     const problems = checkReplyPrices(decision.reply, allowed(), knowledge);
     const mustMatch = decision.action === 'order_complete' || (!usedNow() && fromModelOrder(decision.order).quantity !== undefined);
     const order = mustMatch && (decision.action === 'order_complete' || statesPrice(decision.reply)) ? orderProblem(decision, active()) : null;
-    const product = decision.action === 'order_complete' ? (fromModelOrder(decision.order).product ?? '') : '';
-    const claimed = checkReplyPrices(product, [], '').map((p) => `order.product must not contain a price: ${p}`);
+    const claimed =
+      decision.action === 'order_complete' ? claimsPrice(decision.order).map((p) => `order.product must not contain a price: ${p}`) : [];
     return [...problems, ...claimed, ...(order ? [order] : [])];
   }
 
@@ -134,7 +150,8 @@ export function createQuoteSession(
       return { tool: { definition: current.definition, run: current.run }, check };
     },
     calls: () => tool.calls(),
-    outcome(decision) {
+    outcome(used) {
+      const decision = withoutClaimedPrice(used);
       const quote = lastQuote();
       if (quote?.status === 'needs_owner') {
         const handoffReason = [decision.handoffReason, quote.reason_text].filter(Boolean).join(': ');
