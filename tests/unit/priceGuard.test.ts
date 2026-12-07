@@ -90,6 +90,10 @@ describe('amounts from anywhere else are caught', () => {
     'ڈیزائن مفت ہے',
     'No problem, discount de dunga',
     'no problem discount de dunga',
+    "don't worry discount mil jayega",
+    'never mind the discount is yours',
+    'discount milega nahi to free design',
+    'discount lo nahi to kal khatam',
     'Koi masla nahi discount mil jayega',
     'Discount nahi lekin free design kar denge',
   ])('no way around the check: %s', (reply) => {
@@ -124,6 +128,8 @@ describe('numbers that are not prices are left alone', () => {
     'Feel free to ask.',
     'Discounts are not available.',
     'Hum discount nahi dete.',
+    'Discount available nahi hai.',
+    "We don't offer any discount.",
     'رعایت نہیں ہو سکتی۔',
     'Size inches mein batayein, jaise 10x10 inch mein?',
   ])('%s', (reply) => {

@@ -32,9 +32,9 @@ const STATED_TOTAL_RE = new RegExp(
 const HALF_PRICE_RE = /\bhalf[\s-]price\b|\ba+dh[iay]\s+(?:price|qeemat|keemat|rate)\b|آدھی\s+قیمت/iu;
 const OFFER = String.raw`(?:\bdiscount\w*|\bmu+fa?t\b|\bfree\s+(?:design|delivery|shipping|print|piece|shirt|mug|of\b)\w*|مفت|رعایت|ڈسکاؤنٹ)`;
 const OFFER_RE = new RegExp(OFFER, 'iu');
-/** "discount nahi", "cannot give a discount": only a refusal right next to the offer counts. */
+/** "discount nahi", "cannot give a discount": only these refusals right next to the offer count. */
 const REFUSAL_RE = new RegExp(
-  String.raw`${OFFER}\s+(?:\p{L}+\s+)?(?:nahi|nahin|not|نہیں)(?!\p{L})|\b(?:cannot|can not|can['’]t|do not|don['’]t|never)\s+(?:\p{L}+\s+){0,2}${OFFER}|\bno\s+${OFFER}`,
+  String.raw`${OFFER}\s+(?:(?:is|are|bhi|possible|available|mumkin|allowed)\s+)?(?:nahi|nahin|not|نہیں)(?!\p{L})(?!\s+(?:to|only|just)\b)|\b(?:cannot|can not|can['’]t|do not|don['’]t|never)\s+(?:(?:give|offer|provide|do|have|any|a|you)\s+){1,4}${OFFER}|\bno\s+${OFFER}`,
   'giu',
 );
 const NEGATION_RE = /\b(?:nahi|nahin|nai|no|not|cannot|never)\b|n['’]t\b|نہیں/iu;
