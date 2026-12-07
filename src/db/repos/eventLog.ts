@@ -68,24 +68,45 @@ export async function logEventSafe(kind: EventKind, conversationId: number | nul
   );
 }
 
-/** Event data holding an order: the customer's name, phone and address. */
-const ORDER_KEYS: ReadonlySet<string> = new Set(['order', 'droppedDraft']);
+/** Text fields that hold a fixed code. Anything not listed here never reaches the server log. */
+const CODE_KEYS: ReadonlySet<string> = new Set([
+  'business', 'by', 'classifier', 'command', 'current', 'field', 'from', 'kind', 'label',
+  'named', 'previousReason', 'reason', 'stage', 'status', 'to', 'type', 'was',
+]);
+/** One word such as "rule:ai_off": not a phone number and not a sentence. */
+const CODE_RE = /^[a-z][a-z_:]{0,59}$/;
 
-/** The data for the server log: orders are reduced to the names of their fields. */
-function withoutOrderDetails(data: object): object {
-  return Object.fromEntries(
-    Object.entries(data).map(([key, value]) => [key, ORDER_KEYS.has(key) && value ? Object.keys(value) : value]),
-  );
+/** Error messages can quote what the customer or the AI wrote, or contain a phone number. */
+const cleanError = (message: string): string =>
+  message.replace(/(["'`]).*\1/gs, '"..."').replace(/\+?\d[\d\s-]{6,}\d/g, '[number]').slice(0, 300);
+
+function forServerLog(key: string, value: unknown): unknown {
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (Array.isArray(value) && value.every((v) => typeof v === 'number')) return value;
+  if (typeof value !== 'string') return undefined;
+  if (key === 'error') return cleanError(value);
+  return CODE_KEYS.has(key) && CODE_RE.test(value) ? value : undefined;
 }
 
-/** Writes the full event to event_log; the server log gets it without customer details. */
+/** The part of the event that is safe in the server log, plus the names of the fields left out. */
+function withoutCustomerData(data: object): object {
+  const entries = Object.entries(data).filter(([, value]) => value !== undefined);
+  const shown = entries.map(([key, value]) => [key, forServerLog(key, value)] as const);
+  const hidden = shown.filter(([, value]) => value === undefined).map(([key]) => key);
+  return {
+    ...Object.fromEntries(shown.filter(([, value]) => value !== undefined)),
+    ...(hidden.length > 0 && { onlyInDatabase: hidden }),
+  };
+}
+
+/** Writes the full event to event_log; the server log gets it without customer data. */
 export async function logEvent(
   kind: EventKind,
   conversationId: number | null,
   data: object = {},
   db: Db = pool,
 ): Promise<void> {
-  logger.info({ kind, conversationId, ...withoutOrderDetails(data) }, kind);
+  logger.info({ ...withoutCustomerData(data), kind, conversationId }, kind);
   await db.query(
     `INSERT INTO event_log (conversation_id, kind, data, business_id)
      VALUES ($1, $2, $3, (SELECT business_id FROM conversations WHERE id = $1))`,
