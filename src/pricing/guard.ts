@@ -7,16 +7,24 @@ import type { Quote } from './engine.js';
 
 const CURRENCY = String.raw`(?:\brs\b[.:]?|\brs[.:]?(?=\d)|₨|\bpkr\b|\brupees?\b|\brup[ae]y[ae]?\b|روپے|روپیہ|روپۓ)`;
 const NUMBER = String.raw`\d+(?:,\d{2,3})*(?:\.\d+)?`;
-const THOUSAND = String.raw`(?:k\b|hazaa?r\b|thousand\b|ہزار)`;
+const THOUSAND = String.raw`(?:k\b|ha+z+a+r\b|thousand\b|ہزار)`;
 const HUNDRED = String.raw`(?:sau\b|hundred\b|سو(?!\p{L}))`;
 const LAKH = String.raw`(?:lakhs?\b|لاکھ)`;
 
 /** A multiplier word without digits in front ("barah sau"): an amount nobody can check. */
-const IN_WORDS_RE = new RegExp(String.raw`(?<![\d.,]\s*)(?:\bhazaa?r\b|\bthousand\b|ہزار|\bsau\b|\bhundred\b|(?<!\p{L})سو(?!\p{L})|\blakhs?\b|لاکھ)`, 'iu');
+const IN_WORDS_RE = new RegExp(String.raw`(?<![\d.,]\s*)(?:\bha+z+a+r\b|\bthousand\b|ہزار|\bsau\b|\bhundred\b|(?<!\p{L})سو(?!\p{L})|\blakhs?\b|لاکھ)`, 'iu');
 const AMOUNT_RE = new RegExp(
-  String.raw`(?<before>${CURRENCY}\s*)?(?<![\d.,])(?<number>${NUMBER})(?:\s*(?<times>${THOUSAND}|${HUNDRED}|${LAKH}))?(?<after>\s*(?:/-|${CURRENCY}|(?:per|fi|/)\s*(?:piece|pc|shirt|sq)|each\b))?`,
+  String.raw`(?:(?<before>${CURRENCY}\s*)|(?<!\d)(?<!\d[.,]))(?<number>${NUMBER})(?:\s*(?<times>${THOUSAND}|${HUNDRED}|${LAKH}))?(?<after>\s*(?:/-|${CURRENCY}|(?:per|fi|/)\s*(?:piece|pc|shirt|sq)|each\b))?`,
   'giu',
 );
+
+/** "fifty each", "pachas per piece": a price in words without a currency. */
+const WORD_PRICE_RE =
+  /\b(?:ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|das|bees|tees|chalis|pachas|saath|sattar|assi|nabbe)\s+(?:each\b|(?:per|fi)\s)/iu;
+/** Discounts do not exist here, so no percentage may be promised. */
+const PERCENT_RE = /\d\s*(?:%|٪|percent|per\s?cent|fe+sad|fi\s?sad|فیصد)/iu;
+/** After a house or shop number these words mean it was a price: "block 900 final". */
+const NO_PRICE_WORD_AHEAD = String.raw`(?!\s*(?:k\b|/-|mein\b|main\b|final\b|total\b|per\b|each\b|only\b|ha+z+a+r\b|sau\b|${CURRENCY}))`;
 
 /** Text that contains numbers but no price: sizes, quantities, phone numbers, house numbers. */
 const NOT_PRICES: readonly RegExp[] = [
@@ -24,15 +32,21 @@ const NOT_PRICES: readonly RegExp[] = [
   /(?<![\d.,])(?:1?\d{1,2}|200)(?:\.\d+)?\s*(?:x|×|by)\s*(?:1?\d{1,2}|200)(?:\.\d+)?(?![\d,])/giu,
   // Pakistani mobile numbers only, so "1200 - 14000" stays a price.
   /(?<![\d+])(?:\+|00)?(?:92|0)[\s-]?3\d{2}[\s-]?\d{7}(?!\d)/gu,
-  /\b(?:house|street|block|flat|plot|makan|gali|sector|phase|road|shop|floor)\s*(?:no\.?|number|#)?\s*\d+/giu,
+  // "flat 900" is how a discount is worded, so a flat needs "no" or "#".
+  new RegExp(
+    String.raw`\b(?:(?:house|street|block|plot|makan|gali|sector|phase|road|shop|floor)\s*(?:no\.?|number|#)?|flat\s*(?:no\.?|number|#))\s*\d{1,4}(?![\d,.]*\d)${NO_PRICE_WORD_AHEAD}`,
+    'giu',
+  ),
   // Plural only: "700 shirt ki" is a price, "120 shirts" a quantity.
   /(?<![\d,.])\d+\s*(?:pieces?|pcs?|inch(?:es)?|ft|feet|shirts|mugs|caps|bags|pens|cards|bottles|stickers|عدد|انچ|فٹ)(?!\p{L})(?!\s*(?:rs|rupees|rupay)\b)/giu,
 ];
 /** Smaller numbers without "Rs" or "per piece" are counts or days, not prices. */
 const SMALLEST_BARE_PRICE = 100;
 
-const toLatinDigits = (text: string): string =>
+/** Latin digits, without WhatsApp formatting or invisible characters that could split "Rs" from its number. */
+const toPlainText = (text: string): string =>
   text
+    .replace(/[*_~`­​-‏‪-‮⁠-⁩﻿]/g, '')
     .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/٬/g, ',')
@@ -71,7 +85,7 @@ interface Allowed {
 
 function allowedAmounts(quotes: readonly Quote[], knowledge: string): Allowed {
   const full = new Set(
-    findAmounts(toLatinDigits(knowledge))
+    findAmounts(toPlainText(knowledge))
       .filter((a) => a.marked)
       .map((a) => a.value),
   );
@@ -94,9 +108,15 @@ const MENTIONS_PRINTING_RE = /print|پرنٹ|چھپائی|chapai/iu;
 
 /** Returns what is wrong with the prices in this reply; empty = it may be sent. */
 export function checkReplyPrices(reply: string, quotes: readonly Quote[], knowledge: string): string[] {
-  const text = toLatinDigits(reply);
+  const text = toPlainText(reply);
   const { full, partial } = allowedAmounts(quotes, knowledge);
-  const problems = IN_WORDS_RE.test(text) ? ['an amount is written in words: use digits'] : [];
+  // A currency that belongs to no readable number ("pachas rupay") is refused too.
+  const loneCurrency = new RegExp(CURRENCY, 'iu').test(text.replace(AMOUNT_RE, ' '));
+  const inWords = loneCurrency || IN_WORDS_RE.test(text) || WORD_PRICE_RE.test(text);
+  const problems = [
+    ...(inWords ? ['an amount is written in words: use digits'] : []),
+    ...(PERCENT_RE.test(text) ? ['a percentage or discount is not allowed'] : []),
+  ];
   const values = [...new Set(findAmounts(text).map((a) => a.value))];
   const unknown = values.filter((v) => !full.has(v) && !partial.has(v));
   const needsPrinting = values.filter((v) => !full.has(v) && partial.has(v));

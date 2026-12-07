@@ -51,6 +51,33 @@ describe('amounts from anywhere else are caught', () => {
     },
   );
 
+  it.each([
+    'Rs.500',
+    'Rs.500/-',
+    'Theek hai.500 final',
+    'Rs.50 per piece',
+    'Rs *500*',
+    '*Rs* _500_ per piece',
+    'Rs\u200b 50',
+    '5\u200b00 rupay',
+    '10% discount de dete hain',
+    '10 percent kam kar dete hain',
+    '۱۰٪ رعایت',
+    '20 feesad off',
+    'flat 900 mein de dunga',
+    'Shop 1,100 total',
+    'block 900 final',
+    'house 5k mein',
+    'paanch rupay per piece',
+    'pachas rupees kam',
+    'teen hazaar mein',
+    'do hazzar total',
+    'fifty each',
+    'Rs pachas',
+  ])('no way around the check: %s', (reply) => {
+    expect(problems(reply).length).toBeGreaterThan(0);
+  });
+
   it('an amount written in words cannot be checked, so it is not allowed', () => {
     for (const reply of ['barah sau rupay per piece', 'one thousand rupees', 'بارہ سو روپے']) {
       expect(problems(reply)).toHaveLength(1);
@@ -67,6 +94,9 @@ describe('numbers that are not prices are left alone', () => {
     '10x10 inch ya 12 x 18 inch?',
     '12 pieces chahiye?',
     '120 pieces ke liye check karta hoon',
+    'Flat no 120, Gulberg, theek hai?',
+    'Each shirt ka size kya hoga?',
+    'Order confirm. Shukriya!',
     'Aap ka number 03001234567 hai, theek?',
     'House 120, Street 4, Lahore, sahi hai?',
     '5 x 3 ft flex, China ya Star?',
