@@ -25,7 +25,7 @@ export interface RuleMatch {
  * Whole-word match after the same normalization as no-reply detection (case, punctuation
  * and emoji ignored), so "Refund!!" matches "refund" but "refunded" and "bulkhead" do not.
  */
-function containsPhrase(normalizedText: string, phrase: string): boolean {
+export function containsPhrase(normalizedText: string, phrase: string): boolean {
   const p = normalizeCloser(phrase);
   return p.length > 0 && ` ${normalizedText} `.includes(` ${p} `);
 }

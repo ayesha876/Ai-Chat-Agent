@@ -2,7 +2,7 @@
  * LLM adapter contract. A provider only turns (system prompt + chat history)
  * into raw model text. Parsing and validating the JSON reply is provider-agnostic
  * and lives in core/agentOutput.ts, so every provider gets the same checks.
- * Phase 2: mock + Gemini ("free"). Phase 9 adds Claude. Same prompt file for all.
+ * Providers: mock, Gemini ("free") and Claude. Same prompt file for all.
  */
 export type ChatSender = 'customer' | 'ai' | 'owner';
 
@@ -15,7 +15,10 @@ export interface ChatTurn {
 export interface LLMUsage {
   inputTokens: number;
   outputTokens: number;
+  /** Prompt tokens read from the cache (included in inputTokens). */
   cachedTokens: number;
+  /** Prompt tokens written to the cache (included in inputTokens). Claude only. */
+  cacheWriteTokens?: number;
   thinkingTokens: number;
   model: string;
 }

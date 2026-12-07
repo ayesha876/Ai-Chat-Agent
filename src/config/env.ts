@@ -29,10 +29,20 @@ const envSchema = z
     GEMINI_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like gemini-3.6-flash').default('gemini-3.6-flash'),
     /** Gemini 3 thinking level. "low" keeps replies fast; empty = model default. */
     GEMINI_THINKING_LEVEL: z.enum(['', 'low', 'medium', 'high']).default('low'),
+    /** Anthropic API key. Required only when LLM_PROVIDER=claude. */
+    ANTHROPIC_API_KEY: z.string().optional().default(''),
+    /** Claude model for customer replies. */
+    REPLY_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like claude-haiku-5-5').default('claude-haiku-5-5'),
+    /** Claude model for short classification calls (reserved; not called yet). */
+    CLASSIFIER_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like claude-haiku-5-5').default('claude-haiku-5-5'),
     SHEETS_PROVIDER: z.enum(['csv', 'google_sheets']).default('csv'),
     /** Order sheet file when SHEETS_PROVIDER=csv (git-ignored under data/). */
     ORDERS_CSV_PATH: z.string().trim().min(1).default('data/orders.csv'),
     ALERT_PROVIDER: z.enum(['console', 'telegram', 'whatsapp']).default('console'),
+    /** Approved Meta template for owner alerts outside the owner's 24h window (ALERT_PROVIDER=whatsapp). */
+    ALERT_TEMPLATE_NAME: z.string().regex(/^[a-z0-9_]+$/, 'lowercase letters, digits and underscore').default('owner_alert'),
+    /** Language code of that template, exactly as approved in WhatsApp Manager (e.g. en, en_US, ur). */
+    ALERT_TEMPLATE_LANGUAGE: z.string().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/, 'language code like en or en_US').default('en'),
 
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
     DATABASE_SSL: bool,
@@ -59,6 +69,16 @@ const envSchema = z
   .superRefine((cfg, ctx) => {
     if (cfg.LLM_PROVIDER === 'free' && cfg.GEMINI_API_KEY.trim().length < 20) {
       ctx.addIssue({ code: 'custom', path: ['GEMINI_API_KEY'], message: 'required when LLM_PROVIDER=free' });
+    }
+    if (cfg.ALERT_PROVIDER === 'whatsapp' && cfg.OWNER_ADMIN_NUMBER === cfg.META_BUSINESS_NUMBER) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['OWNER_ADMIN_NUMBER'],
+        message: 'must be your personal number, not the business number (WhatsApp cannot message itself)',
+      });
+    }
+    if (cfg.LLM_PROVIDER === 'claude' && cfg.ANTHROPIC_API_KEY.trim().length < 20) {
+      ctx.addIssue({ code: 'custom', path: ['ANTHROPIC_API_KEY'], message: 'required when LLM_PROVIDER=claude' });
     }
   });
 

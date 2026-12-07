@@ -8,10 +8,18 @@ import { systemPrompt } from './core/prompt.js';
 import { startReplyWorker } from './core/replyWorker.js';
 import { startSheetWriter } from './core/sheetWriter.js';
 import { pool } from './db/pool.js';
+import { seedIgnored } from './db/repos/audience.js';
 import { logger } from './logger.js';
 
 // Fail fast if prompts/sales_agent.md or knowledge/products.md is missing or empty.
 systemPrompt();
+// Phase 5B: rules.yaml ignore_numbers is only a seed; the database (ignore/unignore) wins.
+try {
+  const added = await seedIgnored(rules.audience.ignore_numbers);
+  if (added) logger.info({ added }, 'ignore list seeded from rules.yaml');
+} catch (err) {
+  logger.error({ err }, 'could not seed the ignore list (run npm run migrate?)');
+}
 const adapters = createAdapters();
 const app = createApp(adapters);
 // Sends the debounced replies (one per customer turn). Pending jobs from before a restart resume.
@@ -27,6 +35,7 @@ const server = app.listen(env.PORT, () => {
       llm: env.LLM_PROVIDER === 'free' ? `free (${env.GEMINI_MODEL})` : env.LLM_PROVIDER,
       brand: env.BRAND_NAME,
       alerts: env.ALERT_PROVIDER,
+      classifier: adapters.classifier.name,
       sheets: env.SHEETS_PROVIDER === 'csv' ? `csv (${env.ORDERS_CSV_PATH})` : env.SHEETS_PROVIDER,
       schema: env.DB_SCHEMA,
       debounce: rules.debounce,

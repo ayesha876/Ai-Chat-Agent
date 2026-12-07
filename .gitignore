@@ -8,9 +8,10 @@ logs/
 !.env.example
 data/*.csv
 *.log
-pending-results.md
+pending-results*.md
 
 # Private business documents and scratch files
 knowledge/*.pdf
 knowledge/products..md
 catalog-results.md
+printing-services-agent-training.pdf

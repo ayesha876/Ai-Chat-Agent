@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import type { Completion, CompletionInput, LLMProvider } from '../../src/adapters/llm/types.js';
 import { createApp } from '../../src/app.js';
+import { rules } from '../../src/config/rules.js';
 import { drainBackground } from '../../src/core/background.js';
 import { systemPrompt } from '../../src/core/prompt.js';
 import { pool } from '../../src/db/pool.js';
@@ -17,6 +18,7 @@ import { ids, postSigned, q, settle, setup } from './helpers.js';
 const usage = { inputTokens: 10, outputTokens: 5, cachedTokens: 0, thinkingTokens: 0, model: 'scripted' };
 
 /** Fake LLM: records every input; returns queued outputs, then a default valid reply. */
+const HOLD = rules.handoff_rules.holding_replies;
 const llm = {
   inputs: [] as CompletionInput[],
   queue: [] as string[],
@@ -193,14 +195,38 @@ describe('send failures and handoff safety', () => {
 });
 
 describe('actions', () => {
-  it('handoff: sends the holding reply, then switches to the owner', async () => {
+  it('handoff: sends the rules.yaml holding reply (not the AI wording), then switches to the owner', async () => {
     const waId = nextCustomer();
-    llm.queue.push('{"reply":"ek minute, check kar ke batata hoon","action":"handoff","handoff_reason":"parcel not delivered"}');
+    const aiWording = 'Owner se poochta hoon, aap ka order number kya hai?';
+    llm.queue.push(JSON.stringify({ reply: aiWording, action: 'handoff', handoff_reason: 'parcel not delivered' }));
     await customerSays(waId, 'mera parcel 10 din se nahi aaya');
-    expect(texts(waId)).toEqual(['ek minute, check kar ke batata hoon']);
+    expect(texts(waId)).toEqual([HOLD.roman_urdu]);
     expect(await mode(waId)).toBe('human');
     expect((await events(waId, 'ai_handoff'))[0]?.data).toMatchObject({ reason: 'parcel not delivered' });
     expect((await events(waId, 'mode_change'))[0]?.data).toMatchObject({ reason: 'ai_handoff', detail: 'parcel not delivered' });
+    expect((await events(waId, 'reply_sent'))[0]?.data).toMatchObject({ action: 'handoff', aiReply: aiWording });
+  });
+
+  it('handoff: the holding reply matches the customer script (Urdu)', async () => {
+    const waId = nextCustomer();
+    llm.queue.push(JSON.stringify({ reply: 'any text', action: 'handoff', handoff_reason: 'not in knowledge' }));
+    await customerSays(waId, 'کیا آپ کے پاس سرخ رنگ ہے؟');
+    expect(texts(waId)).toEqual([HOLD.urdu]);
+  });
+
+  it('handoff with an empty holding reply is silent: nothing sent, chat goes to the owner', async () => {
+    const saved = HOLD.roman_urdu;
+    HOLD.roman_urdu = '';
+    try {
+      const waId = nextCustomer();
+      llm.queue.push(JSON.stringify({ reply: 'any text', action: 'handoff', handoff_reason: 'not in knowledge' }));
+      await customerSays(waId, 'P-50 chahiye mujhe abhi');
+      expect(texts(waId)).toEqual([]);
+      expect(await mode(waId)).toBe('human');
+      expect((await events(waId, 'ai_handoff'))[0]?.data).toMatchObject({ reason: 'not in knowledge' });
+    } finally {
+      HOLD.roman_urdu = saved;
+    }
   });
 
   it('order_complete: sends the confirmation, logs the order, stays with the AI', async () => {

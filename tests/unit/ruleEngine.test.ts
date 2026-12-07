@@ -22,6 +22,15 @@ describe('matchHandoffRule (rules.yaml handoff_rules)', () => {
     ['مجھے شکایت ہے', 'complaint'],
     ['wholesale rate kya hai?', 'wholesale'],
     ['I am a reseller', 'wholesale'],
+    ['tray toot gayi hai', 'complaint'],
+    ['box mein crack hai', 'complaint'],
+    ['item damage hai', 'complaint'],
+    ['ٹوٹ گیا ہے', 'complaint'],
+    ['mujhe ye return karna hai', 'return'],
+    ['I want to return this tray', 'return'],
+    ['ye wapas karna hai', 'return'],
+    ['size exchange kar dein', 'return'],
+    ['واپس کرنا ہے', 'return'],
   ])('"%s" -> %s', (text, expected) => {
     expect(rule(text)).toBe(expected);
   });
@@ -33,6 +42,8 @@ describe('matchHandoffRule (rules.yaml handoff_rules)', () => {
     ['refunded already, thanks'], // whole words only
     ['bulkhead'],
     ['I will call you later'],
+    ['return policy kya hai?'], // a policy question is answered (or handed off) by the AI
+    ['exchange policy?'],
     [''],
   ])('"%s" does not match', (text) => {
     expect(rule(text)).toBeNull();

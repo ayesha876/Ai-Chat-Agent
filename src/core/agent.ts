@@ -5,6 +5,8 @@
  * the caller hands off silently.
  */
 import type { CompletionInput, LLMProvider, LLMUsage } from '../adapters/llm/types.js';
+import { rules } from '../config/rules.js';
+import { logger } from '../logger.js';
 import { type AgentDecision, parseAgentOutput } from './agentOutput.js';
 
 export const MAX_ATTEMPTS = 2; // first try + one retry
@@ -23,11 +25,20 @@ export type AgentResult =
 
 const SAMPLE_CHARS = 300;
 
+/** A very large prompt usually means the knowledge file or history grew too much (and costs more). */
+function warnIfPromptTooBig(usage: LLMUsage): void {
+  const limit = rules.cost.llm_prompt_warn_tokens;
+  if (usage.inputTokens > limit) {
+    logger.warn({ promptTokens: usage.inputTokens, limit, model: usage.model }, 'llm prompt is very large');
+  }
+}
+
 export async function decide(llm: LLMProvider, input: CompletionInput): Promise<AgentResult> {
   const failures: FailedAttempt[] = [];
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const completion = await llm.complete(input);
+      warnIfPromptTooBig(completion.usage);
       const parsed = parseAgentOutput(completion.text);
       if (parsed.ok) return { ok: true, decision: parsed.decision, usage: completion.usage, attempts: attempt, failures };
       failures.push({ attempt, kind: 'invalid_output', error: parsed.error, sample: completion.text.slice(0, SAMPLE_CHARS) });

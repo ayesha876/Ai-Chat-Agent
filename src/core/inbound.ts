@@ -10,17 +10,20 @@ import type { Adapters } from '../adapters/index.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import { withTransaction } from '../db/pool.js';
+import * as audienceRepo from '../db/repos/audience.js';
 import * as conversations from '../db/repos/conversations.js';
 import { logEvent } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import * as replyJobs from '../db/repos/replyJobs.js';
 import type {
+  ContactSyncEvent,
   CustomerMessageEvent,
   HistoryEvent,
   InboundEvent,
   OwnerEchoEvent,
 } from '../webhook/types.js';
 import { handleAdminMessage } from './admin.js';
+import { type InboundGate, inboundGate } from './audience.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
 import { isInFlight } from './inflight.js';
 import { handleStatus } from './statusEvents.js';
@@ -31,6 +34,11 @@ const HOUR_MS = 3_600_000;
 const NO_REPLY_TYPES = new Set(['reaction', 'unsupported', 'system', 'errors', 'ephemeral']);
 
 async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent): Promise<void> {
+  // Phase 5B: the bot never answers in groups (nothing stored, no conversation created).
+  if (e.groupId) {
+    await logEvent('group_message_ignored', null, { wamid: e.wamid, groupId: e.groupId, from: e.from });
+    return;
+  }
   // Owner's personal number = admin channel (commands), never a customer chat and never sent to the AI.
   if (e.from === env.OWNER_ADMIN_NUMBER) return handleAdminMessage(adapters, e);
 
@@ -59,9 +67,14 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         : null;
       await conversations.setReferral(convo.id, source, e.referral, freeUntil, tx);
     }
+    // Phase 5B: ignored numbers and saved contacts are stored but not answered; an ad click
+    // always makes the number a customer.
+    const gate: InboundGate = isNew
+      ? await inboundGate(e.from, Boolean(e.referral), e.referral?.headline ?? e.referral?.source_url ?? null, tx)
+      : { reply: true };
     // Debounce: schedule (or push back) the ONE reply for this turn, atomically with storing
     // the message, so a crash can never store a message without a pending reply.
-    const replies = isNew && convo.mode === 'ai' && !NO_REPLY_TYPES.has(e.type);
+    const replies = isNew && gate.reply && convo.mode === 'ai' && !NO_REPLY_TYPES.has(e.type);
     if (replies) {
       await replyJobs.schedule(
         convo.id,
@@ -71,12 +84,16 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         tx,
       );
     }
-    return { convo, isNew };
+    return { convo, isNew, gate };
   });
 
-  const { convo, isNew } = result;
+  const { convo, isNew, gate } = result;
   if (!isNew) {
     await logEvent('duplicate_ignored', convo.id, { wamid: e.wamid });
+    return;
+  }
+  if (!gate.reply) {
+    await logEvent('reply_skipped', convo.id, { wamid: e.wamid, reason: gate.reason });
     return;
   }
   if (convo.mode !== 'ai') return; // owner is handling this chat: AI stays silent
@@ -137,6 +154,24 @@ async function handleOwnerEcho(e: OwnerEchoEvent): Promise<void> {
   }
 }
 
+/** Keeps the saved-contacts table in step with the owner's phone (Phase 5B). */
+async function handleContactSync(e: ContactSyncEvent): Promise<void> {
+  let added = 0;
+  let removed = 0;
+  await withTransaction(async (tx) => {
+    for (const c of e.contacts) {
+      if (c.action === 'add') {
+        await audienceRepo.upsertSavedContact(c.waId, c.name ?? null, tx);
+        added++;
+      } else {
+        await audienceRepo.removeSavedContact(c.waId, tx);
+        removed++;
+      }
+    }
+  });
+  await logEvent('contact_sync', null, { added, removed });
+}
+
 async function handleHistory(e: HistoryEvent): Promise<void> {
   let stored = 0;
   // Each insert is idempotent on wamid, so a retried chunk is safe without a transaction.
@@ -174,6 +209,8 @@ export async function handleEvent(adapters: Adapters, e: InboundEvent): Promise<
       return handleHistory(e);
     case 'history_error':
       return logEvent('history_declined', null, { errors: e.errors });
+    case 'contact_sync':
+      return handleContactSync(e);
     case 'app_state_sync':
       return logEvent('app_state_sync', null, { raw: e.raw });
     case 'account_update':

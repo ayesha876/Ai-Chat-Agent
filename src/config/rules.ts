@@ -16,6 +16,14 @@ function isTimeZone(tz: string): boolean {
   }
 }
 
+/** LLM price for one model, in USD per million tokens. */
+const llmRateSchema = z.object({
+  input: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  cache_read: z.number().nonnegative(),
+  cache_write: z.number().nonnegative(),
+});
+
 const rulesSchema = z.object({
   entry_points: z.object({
     free_window_hours: z.number().positive().max(24 * 30),
@@ -66,6 +74,21 @@ const rulesSchema = z.object({
     auto_return_minutes: z.number().int().min(0).max(7 * 24 * 60),
     auto_return_unanswered_handoffs: z.boolean(),
   }),
+  audience: z.object({
+    skip_saved_contacts: z.boolean(),
+    // Free check before the classifier: a product code like P-09 / K-12 / D-15 means "customer".
+    product_code_pattern: z.string().refine((p) => {
+      try {
+        new RegExp(p, 'i');
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'a valid regular expression'),
+    customer_keywords: z.array(z.string().trim().min(2)).max(500),
+    // Seed only: loaded into the database on startup ("ignore"/"unignore" commands win).
+    ignore_numbers: z.array(z.string().regex(/^\d{8,15}$/, 'digits with country code, no +')).max(1000).default([]),
+  }),
   admin: z.object({
     timezone: z.string().refine(isTimeZone, 'IANA time zone like Asia/Karachi'),
   }),
@@ -79,6 +102,10 @@ const rulesSchema = z.object({
       currency: z.string().trim().min(1).max(10),
       // Per billable message, by Meta category. Empty (null) = not set: the report says so.
       rates: z.record(z.string().regex(/^[a-z_]+$/), z.number().nonnegative().nullable()).default({}),
+      // LLM prices in USD per million tokens, by model id.
+      llm_rates: z.record(z.string().regex(/^[a-z0-9.-]+$/), llmRateSchema).default({}),
+      // Log a warning when one prompt is larger than this many tokens.
+      llm_prompt_warn_tokens: z.number().int().positive().default(50_000),
     })
     .refine((c) => new Set(c.alert_at).size === c.alert_at.length, 'alert_at values must be unique'),
 });

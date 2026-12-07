@@ -13,3 +13,9 @@ export async function insertIfNew(wamid: string, text: string, command: string, 
 export async function setReply(wamid: string, reply: string, db: Db = pool): Promise<void> {
   await db.query('UPDATE admin_commands SET reply = $2 WHERE wamid = $1', [wamid, reply]);
 }
+
+/** When the owner last sent an admin command: opens their 24h window for plain-text alerts. */
+export async function lastReceivedAt(db: Db = pool): Promise<Date | null> {
+  const { rows } = await db.query<{ at: Date | null }>('SELECT max(created_at) AS at FROM admin_commands');
+  return rows[0]?.at ?? null;
+}

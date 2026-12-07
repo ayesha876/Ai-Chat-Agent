@@ -69,7 +69,7 @@ describe('parseAdminCommand: the approved command list', () => {
     expect(parseAdminCommand(text)).toEqual({ kind: 'unknown' });
   });
 
-  it('help lists exactly the 9 approved commands (cost: Phase 7); unknown reply is the approved text', () => {
+  it('help lists exactly the 11 approved commands (cost: Phase 7, ignore/unignore: Phase 5B); unknown reply is the approved text', () => {
     const commands = HELP_TEXT.split('\n').slice(1).map((l) => l.split(' - ')[0]);
     expect(commands).toEqual([
       'ai <number>',
@@ -80,6 +80,8 @@ describe('parseAdminCommand: the approved command list', () => {
       'pause',
       'resume',
       'cost',
+      'ignore <number>',
+      'unignore <number>',
       'help',
     ]);
     expect(UNKNOWN_REPLY).toBe('Command samajh nahi aayi. help likhein.');

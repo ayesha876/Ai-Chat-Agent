@@ -38,6 +38,10 @@ Commands (current customer is used unless noted):
   tiktok <msg>               message from a TikTok ad (no referral, like real TikTok traffic)
   echo <msg>                 OWNER types <msg> in the WhatsApp Business app to this customer
   admin <msg>                message from OWNER_ADMIN_NUMBER (admin command)
+  group <msg>                customer sends <msg> inside a WhatsApp group (bot must stay silent)
+  contacts                   sync a fake contact list from the owner's phone (Ammi, Rafiq Supplier, TCS Rider)
+  contact add <number> [name]   owner saves a contact on the phone
+  contact remove <number>       owner deletes a contact
   history                    send a sample history sync chunk
   history-declined           owner declined history sharing
   fail-window                Meta reports the next AI message as failed: 24h window closed (131047)
@@ -165,6 +169,22 @@ async function handle(line: string): Promise<boolean> {
     case 'text':
       await send(P.customerText(ids, { from, name, body: rest || 'Hi' }));
       return true;
+    case 'group':
+      await send(P.customerText(ids, { from, name, body: rest || 'Hi sab', groupId: 'Y2FwaV9ncm91cDoxMjM0NTY3ODk' }));
+      return true;
+    case 'contacts':
+      await send(P.contactSync(ids, P.FAKE_CONTACTS.map((x) => ({ ...x, action: 'add' as const }))));
+      console.log(c.info(`  synced: ${P.FAKE_CONTACTS.map((x) => `${x.name} ${x.phone}`).join(', ')}`));
+      return true;
+    case 'contact': {
+      const [action, num, ...nameParts] = restParts;
+      if ((action !== 'add' && action !== 'remove') || !num || !/^\d{8,15}$/.test(num)) {
+        console.log(c.warn('  usage: contact add <digits> [name] | contact remove <digits>'));
+        return true;
+      }
+      await send(P.contactSync(ids, [{ phone: num, action, name: nameParts.join(' ') || 'Contact' }]));
+      return true;
+    }
     case 'burst':
       for (const part of rest.split('|').map((s) => s.trim()).filter(Boolean)) {
         await send(P.customerText(ids, { from, name, body: part }));

@@ -18,6 +18,38 @@ Everything that does **not** need the model already passes with `LLM_PROVIDER=mo
 | Phase 6 | Built (orders outbox + CSV sheet writer). Awaiting test gate. Live recheck: rerun O1 / M4 and confirm the row appears in `data/orders.csv` |
 | Phase 7 | Built (24h window guard, message costs, free tier alerts, `cost` command). Awaiting test gate (see below). No Gemini quota needed |
 
+## Phase 5B test gate: who the bot answers (simulator, free: `LLM_PROVIDER=mock`)
+
+Run `npm run migrate` once (adds 3 tables), then `npm run dev` and `npm run sim`.
+With `LLM_PROVIDER=mock` the classifier is a word-list stand-in (no API). With `claude` it is a real Haiku call (~$0.0003).
+
+| ID | Do (in `npm run sim`) | Pass when |
+|---|---|---|
+| G1 | `as 923006000001 Ad Test`, `ad fb Hello` | Reply. Server log: no `audience_classified` event |
+| G2 | `as 923006000002 New`, `text K-12 kitne ka hai?` | Reply. No `audience_classified` event |
+| G3 | `as 923006000003 Salam`, `text assalam o alaikum`, then `text aap kaise hain` | Two replies. `audience_classified` appears ONCE (label `unclear`) |
+| G4 | `as 923006000004 Friend`, `text bhai shaam ko ghar aa jana` | No reply, no alert. `admin status 923006000004` shows `Owner (not_customer)` |
+| G5 | `contacts`, then `as 923004445566 Ammi`, `text D-15 ki price?` | No reply (saved contact) |
+| G6 | `as 923007778899 Rafiq`, `ad ig Is this available?` | Reply (saved contact, but came from an ad) |
+| G7 | `as 923006000007 X`, `admin ignore 923006000007`, `text price?` → no reply. Stop and restart `npm run dev`, `text hello?` | Still no reply after the restart. `admin unignore 923006000007`, `text rate?` → reply |
+| G8 | `group K-12 kitne ka hai?` | No reply, nothing stored |
+
+Automated: `tests/integration/phase5b.test.ts` (12 tests), `tests/unit/audience.test.ts` (12 tests), plus contact sync / group parsing in `tests/unit/parse.test.ts`.
+Live (later, real number): saved contacts arrive from Meta's `smb_app_state_sync` webhook after coexistence onboarding; check that `saved_contacts` fills up.
+
+## Phase 9 test gate: WhatsApp owner alerts (simulator, no AI quota: `LLM_PROVIDER=mock`)
+
+Set `ALERT_PROVIDER=whatsapp` in `.env`, run `npm run migrate`, then `npm run dev` and `npm run sim`.
+
+| ID | Do | Pass when |
+|---|---|---|
+| WA1 | No admin command sent in the last 24h. Customer: `text refund chahiye` | The simulator shows a **template** `owner_alert` sent to the owner number, with the customer and reason in it |
+| WA2 | `admin help`, then a new customer: `text paise wapas karo` | The alert to the owner is a normal **text** (not a template) |
+| WA3 | Start with `OWNER_ADMIN_NUMBER` = `META_BUSINESS_NUMBER` | Server refuses to start: "must be your personal number, not the business number" |
+| WA4 | Live (later, real Meta number) | With the approved `owner_alert` template, an alert arrives on your phone; after you send `help`, the next alert arrives as plain text |
+
+Automated: `tests/unit/whatsappAlerts.test.ts` (12 tests) and `tests/integration/whatsappAlerts.test.ts` (5 tests, needs the database).
+
 ## Phase 7 test gate (simulator, no Gemini quota: `LLM_PROVIDER=mock` is enough)
 
 Run `npm run migrate` once, then `npm run dev` and `npm run sim` in a second terminal.
@@ -34,6 +66,23 @@ Automated coverage of the rest (late replies, 131047 on the send call, safety ma
 800/1000 with retry, pricing for app-sent messages, Meta's ad window expiry): `tests/integration/phase7.test.ts`.
 Live check on the Meta test number (later): Meta's real `pricing` in status webhooks should appear in
 `message_costs` (`npx tsx scripts/cost-report.ts`).
+
+## Results — run 5 (2026-12-04, claude-haiku-5-5, full output in `pending-results-5.md`)
+
+Cost: 12 LLM calls, 95,538 prompt tokens (86,207 from cache), 1,664 output tokens = **$0.0028**.
+Full automated suite the same day: 442/444 passed; the 2 failures were real-clock debounce tests in
+`phase3.test.ts` that pass when rerun (database round trips ~200 ms, up to 1.9 s, to Tokyo).
+
+| ID | Result | Notes |
+|---|---|---|
+| N1 | **PASS** | "shukriya 👍" after a question got a reply (approved); "ok" after a non-question got no reply and no LLM call |
+| A1 | **PASS** (handoff) | After auto-return the AI handed off with the holding reply, because COD (70% balance) and Multan delivery time are `[CONFIRM]`/`[TO FILL]` in KNOWLEDGE. Did not contradict the owner. Will answer once those are filled |
+| M4 | **PASS** with a wording issue | Order collected and `order_complete` correct; 30% advance mentioned (correct). Said "order confirm ho gaya" although KNOWLEDGE says no order is confirmed without the advance |
+| O1 | **PASS** with the same wording issue | All fields right (Sana Tariq, 923337654321, Lahore, House 21 Street 4 Johar Town, 12x12, qty 2). No delivery charge quoted (correct now). Same "confirm ho gaya" wording |
+
+**Fix + recheck (run 6, `pending-results-6.md`, $0.0014):** a line was added to `prompts/sales_agent.md` (never say "confirm ho gaya" on order_complete; say it is noted, the team calls, confirmed after the advance). M4 rerun: final reply "Aap ka order note ho gaya hai. Team confirmation call karegi, aur 30% advance ke baad order confirm hoga." → **PASS**. Small leftover: the summary turn said "Sahi hai to order note kar dein" (slightly awkward wording, not wrong info).
+
+The 2 "language mirrored FAIL" marks are the heuristic misreading an English address/name as English; the replies were Roman Urdu as expected. "Short FAIL" = 4-sentence order summaries (acceptable).
 
 ## Results — run 1 (2026-11-05, 08:03–08:10 UTC, gemini-3.6-flash)
 

@@ -28,10 +28,13 @@ import { isAiPaused } from '../db/repos/settings.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
 import { decide } from './agent.js';
+import { screenTurn } from './audience.js';
 import type { AgentDecision } from './agentOutput.js';
 import { humanDelayMs } from './delay.js';
+import { llmCostUsd } from './llmCost.js';
 import { toChatTurns } from './history.js';
 import { beginSend } from './inflight.js';
+import { type ReplyLanguage, detectLanguage } from './language.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
@@ -42,11 +45,25 @@ import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Canned holding reply from rules.yaml in the customer's script; empty = hand off silently. */
+/** mode_reason for chats of personal / supplier / courier contacts (never auto-returned). */
+export const NOT_CUSTOMER_REASON = 'not_customer';
+
+const holdingReply = (language: ReplyLanguage): string => rules.handoff_rules.holding_replies[language].trim();
+
 /**
  * 'paused': the owner paused the AI ("pause"); the job is kept and runs after "resume".
  * 'window_closed': the customer's 24h window closed (Phase 7): nothing sent, owner alerted, chat stays AI.
  */
-export type ReplyOutcome = 'sent' | 'no_reply' | 'dropped' | 'superseded' | 'handed_off' | 'paused' | 'window_closed';
+export type ReplyOutcome =
+  | 'sent'
+  | 'no_reply'
+  | 'dropped'
+  | 'superseded'
+  | 'handed_off'
+  | 'paused'
+  | 'window_closed'
+  | 'not_customer';
 
 export interface ReplyOptions {
   /**
@@ -105,6 +122,23 @@ async function skipIfNoReplyNeeded(
     .markRead(replyToWamid)
     .catch((err: unknown) => logger.warn({ err, conversationId }, 'mark read failed'));
   await safeLog('no_reply_needed', conversationId, { reason: verdict.reason, replyToWamid, messages: turn.length });
+  return true;
+}
+
+/**
+ * Phase 5B: a personal, supplier or courier contact writing to the business number gets no
+ * reply and no read receipt; the chat goes to the owner silently (no alert, never auto-returned).
+ */
+async function isNotCustomer(
+  adapters: Adapters,
+  convo: Conversation,
+  turnTexts: readonly string[],
+  replyToWamid: string,
+): Promise<boolean> {
+  const verdict = await screenTurn(adapters.classifier, convo, turnTexts);
+  if (verdict.kind === 'customer') return false;
+  await conversations.setMode(convo.id, 'human', NOT_CUSTOMER_REASON);
+  await safeLog('not_customer', convo.id, { kind: verdict.kind, decidedBy: verdict.decidedBy, replyToWamid });
   return true;
 }
 
@@ -259,7 +293,7 @@ async function replyByRule(
 ): Promise<ReplyOutcome> {
   await safeLog('rule_triggered', convo.id, { rule: match.rule, phrase: match.phrase, language: match.language });
   const lastCustomerText = turnTexts.at(-1) ?? '';
-  const holding = rules.handoff_rules.holding_replies[match.language].trim();
+  const holding = holdingReply(match.language);
   if (holding) {
     await showTyping(adapters, convo.id, replyToWamid);
     const meta = { action: 'handoff', source: 'rule', rule: match.rule };
@@ -289,12 +323,12 @@ export async function replyToCustomer(
   }
 
   const rows = await messages.recentForConversation(conversationId, rules.agent.history_messages);
-  if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   const turnTexts = toChatTurns(currentTurn(rows).turn).map((t) => t.text);
   const lastCustomerText = turnTexts.at(-1) ?? '';
-
   const convo = await conversations.findById(conversationId);
   if (!convo) return 'dropped';
+  if (await isNotCustomer(adapters, convo, turnTexts, replyToWamid)) return 'not_customer';
+  if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.
   if (await windowClosed(adapters, conversationId, replyToWamid, 'before_llm', lastCustomerText)) return 'window_closed';
   const match = matchHandoffRule(turnTexts, rules.handoff_rules.rules);
@@ -311,19 +345,33 @@ export async function replyToCustomer(
   if (result.failures.length) await safeLog('llm_retry', conversationId, { replyToWamid, failures: result.failures });
 
   const { decision } = result;
+  // A handoff always sends the canned holding reply, not the AI's own wording: short, never a
+  // question the AI will not be around to answer, and never a mention of the owner.
+  const isHandoff = decision.action === 'handoff';
+  const replyText = isHandoff ? holdingReply(detectLanguage(turnTexts)) : decision.reply;
   const meta = {
     action: decision.action,
     attempts: result.attempts,
     historyMessages: history.length,
     turnMessages: turnTexts.length,
     usage: result.usage,
+    costUsd: llmCostUsd(result.usage, rules.cost.llm_rates),
+    ...(isHandoff ? { aiReply: decision.reply } : {}),
   };
+  if (!replyText) {
+    // Empty holding reply = silent handoff: nothing is sent, the owner is still alerted.
+    if (await heldByPause(conversationId, replyToWamid, 'before_handoff')) return 'paused';
+    if (await isOwnerHandling(conversationId)) return 'dropped';
+    await safeLog('ai_handoff', conversationId, { reason: decision.handoffReason, aiReply: decision.reply });
+    await handOff(adapters, convo, 'ai_handoff', decision.handoffReason ?? 'unspecified', lastCustomerText);
+    return 'handed_off';
+  }
   // Worked out BEFORE sending, saved in the same transaction as the sent message (Phase 6).
   const plan = await planOrder(convo, decision, turnTexts);
   const persist: Persist = (tx, wamid) => saveOrder(convo, plan, wamid, tx);
   const sent = await deliver(
     adapters,
-    { convo, text: decision.reply, replyToWamid, startedAt, lastCustomerText, meta, persist },
+    { convo, text: replyText, replyToWamid, startedAt, lastCustomerText, meta, persist },
     opts,
   );
   if ('outcome' in sent) return sent.outcome;

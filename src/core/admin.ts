@@ -12,12 +12,14 @@ import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import { type Db, withTransaction } from '../db/pool.js';
 import * as adminCommands from '../db/repos/adminCommands.js';
+import * as audience from '../db/repos/audience.js';
 import * as conversations from '../db/repos/conversations.js';
 import type { Conversation } from '../db/repos/conversations.js';
 import { logEvent, logEventSafe } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import * as ordersRepo from '../db/repos/orders.js';
+import * as replyJobs from '../db/repos/replyJobs.js';
 import * as settings from '../db/repos/settings.js';
 import type { CustomerMessageEvent } from '../webhook/types.js';
 import { type AdminCommand, HELP_TEXT, type NumberCommand, UNKNOWN_REPLY, parseAdminCommand } from './adminCommands.js';
@@ -93,6 +95,8 @@ async function status(c: Conversation, db: Db, now: Date): Promise<string> {
 }
 
 async function returnToAi(c: Conversation, db: Db): Promise<string> {
+  // The owner decided this number is a customer (overrides "personal"/"saved contact", Phase 5B).
+  await audience.markCustomer(c.waId, 'owner', null, db);
   const result = await returnToAiByCommand(c.id, db);
   if (!result.switched) return `${label(c)} pehle se AI ke paas hai.`;
   const pending = result.replyQueued ? ' Pending message ka jawab AI dega.' : '';
@@ -105,7 +109,20 @@ async function take(c: Conversation, db: Db): Promise<string> {
   return `${label(c)} ab aap ke paas. AI chup rahega (wapis: ai ${c.waId}).`;
 }
 
+/** ignore / unignore: stored in the database, so it survives restarts and deploys (Phase 5B). */
+async function setIgnore(number: string, ignore: boolean, db: Db): Promise<string> {
+  const was = await audience.setIgnored(number, ignore, db);
+  const c = await conversations.findByWaId(number, db);
+  if (ignore && c && (await replyJobs.find(c.id, db, true))) {
+    await replyJobs.remove(c.id, db); // a reply waiting in the debounce window is not sent
+  }
+  await logEvent(ignore ? 'number_ignored' : 'number_unignored', c?.id ?? null, { number, was }, db);
+  if (ignore) return was ? `${number} pehle se ignore hai.` : `${number} ignore: AI is number ko jawab nahi dega (wapis: unignore ${number}).`;
+  return was ? `${number} unignore: AI dobara jawab dega.` : `${number} ignore list mein nahi tha.`;
+}
+
 async function onNumber(kind: NumberCommand, number: string, db: Db, now: Date): Promise<string> {
+  if (kind === 'ignore' || kind === 'unignore') return setIgnore(number, kind === 'ignore', db);
   const c = await conversations.findByWaId(number, db);
   if (!c) return `${number} ka koi chat nahi mila.`;
   if (kind === 'ai') return returnToAi(c, db);
@@ -143,6 +160,8 @@ export async function executeCommand(cmd: AdminCommand, db: Db, now: Date = new 
     case 'ai':
     case 'take':
     case 'status':
+    case 'ignore':
+    case 'unignore':
       return onNumber(cmd.kind, cmd.number, db, now);
     case 'bad_number':
       return `Number samajh nahi aaya. Misal: ${cmd.command} 03001234567`;

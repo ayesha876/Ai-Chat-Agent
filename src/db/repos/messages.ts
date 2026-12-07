@@ -139,3 +139,12 @@ export async function applyStatus(
     becameFailed: r.new_status === 'failed' && r.old_status !== 'failed',
   };
 }
+
+/** True if the AI already sent at least one message in this chat (a customer from before Phase 5B). */
+export async function hasAiMessage(conversationId: number, db: Db = pool): Promise<boolean> {
+  const { rowCount } = await db.query(
+    "SELECT 1 FROM messages WHERE conversation_id = $1 AND sender = 'ai' LIMIT 1",
+    [conversationId],
+  );
+  return (rowCount ?? 0) > 0;
+}

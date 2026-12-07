@@ -42,7 +42,15 @@ export interface CustomerMessageEvent extends MessageContent {
   from: string;
   profileName?: string;
   referral?: Referral;
+  /** Set when the message came from a WhatsApp group (never answered). */
+  groupId?: string;
   raw: unknown;
+}
+
+/** Contacts added/edited ("add") or removed ("remove") on the owner's WhatsApp Business app. */
+export interface ContactSyncEvent {
+  kind: 'contact_sync';
+  contacts: { waId: string; action: 'add' | 'remove'; name?: string }[];
 }
 
 /** Message the owner typed in the WhatsApp Business app (coexistence echo). */
@@ -103,4 +111,5 @@ export type InboundEvent =
   | StatusEvent
   | HistoryEvent
   | HistoryDeclinedEvent
+  | ContactSyncEvent
   | PassthroughEvent;

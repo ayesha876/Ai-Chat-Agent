@@ -3,11 +3,12 @@
  * fixed by the owner (README "Owner admin commands"): do not add commands without asking.
  *   ai <number> | take <number> | status <number> | waiting | orders today | pause | resume | help
  *   cost (Phase 7, approved by the owner 2026-11-09)
+ *   ignore <number> | unignore <number> (Phase 5B, approved plan 2026-12-04)
  * Case insensitive; extra spaces are ignored; numbers in any format (0300..., 92300..., +92 300-...).
  */
 import { normalizePhone } from './orderExtraction.js';
 
-export type NumberCommand = 'ai' | 'take' | 'status';
+export type NumberCommand = 'ai' | 'take' | 'status' | 'ignore' | 'unignore';
 export type PlainCommand = 'waiting' | 'orders_today' | 'pause' | 'resume' | 'cost' | 'help';
 
 export type AdminCommand =
@@ -17,7 +18,7 @@ export type AdminCommand =
   | { kind: 'bad_number'; command: NumberCommand }
   | { kind: 'unknown' };
 
-const NUMBER_COMMANDS: readonly NumberCommand[] = ['ai', 'take', 'status'];
+const NUMBER_COMMANDS: readonly NumberCommand[] = ['ai', 'take', 'status', 'ignore', 'unignore'];
 const PLAIN_COMMANDS: Readonly<Record<string, PlainCommand>> = {
   waiting: 'waiting',
   'orders today': 'orders_today',
@@ -69,6 +70,8 @@ export const HELP_TEXT = [
   'pause - AI sab chats mein band',
   'resume - AI dobara on',
   'cost - aaj aur is mahine ka message kharcha',
+  'ignore <number> - is number ko AI kabhi jawab nahi dega',
+  'unignore <number> - ignore khatam',
   'help - yeh list',
 ].join('\n');
 

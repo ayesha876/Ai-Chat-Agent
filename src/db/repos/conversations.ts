@@ -178,10 +178,12 @@ export const TECHNICAL_HANDOFF_REASONS = ['ai_invalid_output', 'ai_llm_error', '
  *  - owner takeovers (owner_echo) and technical handoffs: always
  *  - rule:* and ai_handoff (refund, complaint, asked for a person, ...): only with the flag
  *  - owner_command ("take <number>"): never; only "ai <number>" gives it back
+ *  - not_customer (Phase 5B: personal / supplier / courier): never
  */
 const AUTO_RETURN_WHERE = `
   mode = 'human' AND mode_changed_at IS NOT NULL
   AND mode_reason IS DISTINCT FROM 'owner_command'
+  AND mode_reason IS DISTINCT FROM 'not_customer'
   AND GREATEST(mode_changed_at, COALESCE(last_owner_msg_at, mode_changed_at))
       < $1::timestamptz - make_interval(mins => $2)
   AND (mode_reason = 'owner_echo' OR mode_reason = ANY($3::text[]) OR $4::boolean)`;

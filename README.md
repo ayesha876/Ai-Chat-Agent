@@ -17,7 +17,7 @@ free message windows.
 - **Invisible owner takeover**: when the owner types in the WhatsApp Business app (Meta coexistence mode), the chat switches to the owner and any pending AI reply is cancelled. Chats return to the AI after a quiet period (configurable).
 - **Handoff rules** (`rules.yaml`): requests for a person, refunds, complaints and wholesale go straight to the owner with a short holding reply, without an LLM call.
 - **Owner admin commands** sent from the owner's own WhatsApp number (see below).
-- **Owner alerts** for handoffs, incomplete orders, failed deliveries, closed 24h windows and free tier limits.
+- **Owner alerts** for handoffs, incomplete orders, failed deliveries, closed 24h windows and free tier limits, sent to the owner's personal WhatsApp (`ALERT_PROVIDER=whatsapp`) or to the server log (`console`).
 - **Reliable by design**: webhook signature check, duplicate webhook protection, reply jobs that survive restarts, race guards before every send, and an order outbox so no order is lost.
 - **Simulator**: a local CLI and fake Meta Graph API to test full conversations with no Meta account.
 
@@ -98,7 +98,7 @@ cp .env.example .env        # Windows: copy .env.example .env
 
 Variables: `NODE_ENV`, `PORT`, `LOG_LEVEL`, `MESSAGING_PROVIDER`, `LLM_PROVIDER`, `GEMINI_API_KEY`,
 `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `BRAND_NAME`, `SHEETS_PROVIDER`, `ORDERS_CSV_PATH`,
-`ALERT_PROVIDER`, `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_CA_CERT`, `DB_SCHEMA`, `META_APP_SECRET`,
+`ALERT_PROVIDER`, `ALERT_TEMPLATE_NAME`, `ALERT_TEMPLATE_LANGUAGE`, `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_CA_CERT`, `DB_SCHEMA`, `META_APP_SECRET`,
 `META_VERIFY_TOKEN`, `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_WABA_ID`, `META_BUSINESS_NUMBER`,
 `META_GRAPH_VERSION`, `SIMULATOR_GRAPH_PORT`, `SIMULATOR_GRAPH_URL`, `SIMULATOR_WEBHOOK_URL`,
 `OWNER_ADMIN_NUMBER`.
@@ -173,7 +173,35 @@ Sent from `OWNER_ADMIN_NUMBER` to the business number. Not case sensitive; numbe
 | `pause` | Stop AI replies for all chats |
 | `resume` | Turn AI replies back on for all chats |
 | `cost` | Today's and this month's messages: free vs. billable, free tier used, estimated cost |
+| `ignore <number>` | The AI never answers this number (stored in the database, kept across restarts) |
+| `unignore <number>` | Ends the ignore |
 | `help` | Show the command list |
+
+## Who the bot answers (Phase 5B)
+
+Checked before the AI, in this order (settings in `rules.yaml` under `audience`):
+
+1. **Group messages**: never answered (not even stored).
+2. **Ignored numbers** (`ignore` / `unignore` commands): stored, never answered. `audience.ignore_numbers` in `rules.yaml` is only a seed list loaded at startup; the commands win and survive restarts.
+3. **Facebook / Instagram ad messages**: always a customer, no check, even for a saved contact.
+4. **Saved contacts** on the owner's phone (synced from Meta's contact sync webhook in coexistence): not answered.
+5. **New unsaved numbers**: a product code (P-09, K-12, D-15) or a shopping word (`customer_keywords`) means customer, for free. Otherwise ONE cheap AI check (Claude `CLASSIFIER_MODEL`) decides: customer, personal, supplier or courier. Unclear means customer.
+
+The result is stored per number, so the check never runs twice. Personal, supplier and courier chats get no reply and no read receipt. The chat goes to the owner silently (no alert) and is never auto-returned. `ai <number>` makes the number a customer.
+
+Storage: three small tables keyed by phone number (`saved_contacts`, `number_audience`, `ignored_numbers`), about 150 bytes per number including the index. 10,000 numbers take about 1.5 MB, under 1% of Supabase's free 500 MB.
+
+## Owner alerts on WhatsApp
+
+With `ALERT_PROVIDER=whatsapp`, alerts go from the business number to `OWNER_ADMIN_NUMBER` (your
+personal number; it must be different from the business number, because WhatsApp cannot message itself).
+
+- If you sent any admin command in the last 24 hours, the alert is a normal text (free).
+- Otherwise Meta only allows an approved template, so the alert is sent as the template
+  `ALERT_TEMPLATE_NAME` (a paid utility message). Create it once in WhatsApp Manager:
+  Category **Utility**, name `owner_alert`, language **English** (`en`), body `Store alert: {{1}}`.
+- Tip: send `help` from your personal number once a day to keep alerts free.
+- If an alert cannot be sent, the error is logged and the existing retry/failure handling applies.
 
 ## Cost saving features
 
@@ -219,10 +247,11 @@ Same commands on any Linux server with Node 22+: `npm ci --include=dev`, `npm ru
 | 3. Debounce, one reply per turn, no-reply detection, order extraction | Done, live tests partly run |
 | 4. Rule engine, mode switching, echo takeover, race guards | Done, awaiting test gate |
 | 5. Owner admin commands | Done, awaiting test gate |
+| 5B. Who the bot answers (saved contacts, intent check, groups, ignore list) | Built, awaiting test gate |
 | 6. Orders to the sheet (outbox + CSV) | Done, awaiting test gate |
 | 7. Message windows and costs | Built, awaiting test gate |
 | 8. To be specified | Pending |
-| 9. Go live: Google Sheets, more LLM providers, real catalogue, CA certificate | Pending |
+| 9. Go live: Claude LLM, WhatsApp owner alerts, Google Sheets, real catalogue, CA certificate | In progress: Claude provider and WhatsApp alerts built; Google Sheets, catalogue and CA certificate pending |
 
 Live test details are in `PENDING_TESTS.md`.
 

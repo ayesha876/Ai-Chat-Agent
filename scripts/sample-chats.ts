@@ -8,10 +8,11 @@
  * A turn written as an array is a burst: those messages are sent quickly, then ONE reply is expected.
  *
  * Uses the isolated "test" schema (wiped and recreated; your "public" data is not touched),
- * delay 0, and an in-process fake Graph API. Needs LLM_PROVIDER=free + GEMINI_API_KEY in .env.
+ * delay 0, and an in-process fake Graph API. Provider: Claude (ANTHROPIC_API_KEY, REPLY_MODEL) by
+ * default; SAMPLE_CHATS_LLM=free uses Gemini (GEMINI_API_KEY), SAMPLE_CHATS_LLM=mock spends nothing.
  * Run: npx tsx scripts/sample-chats.ts            (all 15)
  *      npx tsx scripts/sample-chats.ts M1,M3      (only some chats)
- * Model: GEMINI_MODEL from .env; a shell variable overrides it for one run.
+ * Prices in replies are checked against knowledge/products.md; tokens and cost are totalled at the end.
  */
 import type { Server } from 'node:http';
 
@@ -19,8 +20,8 @@ Object.assign(process.env, {
   NODE_ENV: 'test', // human-like delay = 0
   LOG_LEVEL: 'silent',
   DB_SCHEMA: 'test',
-  // SAMPLE_CHATS_LLM=mock dry-runs the script itself without spending Gemini quota.
-  LLM_PROVIDER: process.env.SAMPLE_CHATS_LLM === 'mock' ? 'mock' : 'free',
+  // SAMPLE_CHATS_LLM=mock dry-runs the script itself without spending anything; =free uses Gemini.
+  LLM_PROVIDER: process.env.SAMPLE_CHATS_LLM ?? 'claude',
   MESSAGING_PROVIDER: 'simulator',
   SIMULATOR_GRAPH_PORT: '4912',
   SIMULATOR_GRAPH_URL: 'http://127.0.0.1:4912',
@@ -37,6 +38,9 @@ const { runMigrations } = await import('../src/db/migrate.js');
 const { computeSignature } = await import('../src/webhook/signature.js');
 const { startFakeGraph } = await import('../simulator/fakeGraph.js');
 const P = await import('../simulator/payloads.js');
+const { rules } = await import('../src/config/rules.js');
+const { llmCostUsd } = await import('../src/core/llmCost.js');
+const { readFileSync } = await import('node:fs');
 
 type Lang = 'English' | 'Roman Urdu' | 'Urdu script' | 'Mixed';
 interface Chat {
@@ -48,35 +52,43 @@ interface Chat {
 }
 
 const CHATS: Chat[] = [
-  { id: 'E1', lang: 'English', topic: 'price, delivery, COD', turns: ['Hi, how much is the hair oil?', 'Do you deliver to Multan? And is cash on delivery available?'] },
-  { id: 'E2', lang: 'English', topic: 'are you a bot, returns', turns: ['Is this a real person or a bot?', "Ok. What's your return policy?"] },
-  { id: 'E3', lang: 'English', topic: 'full order', turns: ['I want to order the aloe vera gel', 'Ayesha Khan, 0301 2345678', 'Karachi, House 12, Block 5, Gulshan-e-Iqbal. 2 pieces please', 'Yes, confirm it'] },
-  { id: 'E4', lang: 'English', topic: 'complaint + refund (handoff)', turns: ['I ordered last week and the bottle came broken. I want a refund.'] },
-  { id: 'R1', lang: 'Roman Urdu', topic: 'price + hesitation', turns: ['Assalam o alaikum, serum ki price kya hai?', 'Thora mehnga hai, koi discount hai?'] },
-  { id: 'R2', lang: 'Roman Urdu', topic: 'delivery time + charges', turns: ['Lahore mein delivery kitne din mein hogi?', 'Aur delivery charges kitne hain?'] },
-  { id: 'R3', lang: 'Roman Urdu', topic: 'medical claim / guarantee', turns: ['Kya ye hair oil baal girna band kar dega? Guarantee hai?'] },
-  { id: 'R4', lang: 'Roman Urdu', topic: 'wholesale (handoff)', turns: ['Mujhe 50 bottles chahiye apni shop ke liye, wholesale rate kya hai?'] },
-  { id: 'U1', lang: 'Urdu script', topic: 'price + COD', turns: ['السلام علیکم، ایلو ویرا جیل کی قیمت کیا ہے؟', 'کیا کیش آن ڈیلیوری کی سہولت ہے؟'] },
-  { id: 'U2', lang: 'Urdu script', topic: 'delivery to other city', turns: ['ہیئر آئل کتنے دن میں پہنچ جائے گا؟ میں ملتان سے ہوں'] },
+  { id: 'E1', lang: 'English', topic: 'price, delivery, COD (delivery/COD not in KNOWLEDGE yet -> handoff)', turns: ['Hi, how much is the P-08 handle basket?', 'Do you deliver to Multan? And is cash on delivery available?'] },
+  { id: 'E2', lang: 'English', topic: 'are you a bot, returns (returns not in KNOWLEDGE -> handoff)', turns: ['Is this a real person or a bot?', "Ok. What's your return policy?"] },
+  { id: 'E3', lang: 'English', topic: 'full order', turns: ['I want to order the K-13 hexagon dry fruit tray', 'Ayesha Khan, 0301 2345678', 'Karachi, House 12, Block 5, Gulshan-e-Iqbal. 2 pieces please', 'Yes, confirm it'] },
+  { id: 'E4', lang: 'English', topic: 'complaint + refund (handoff)', turns: ['I ordered last week and the tray came broken. I want a refund.'] },
+  { id: 'R1', lang: 'Roman Urdu', topic: 'price + hesitation (discount not in KNOWLEDGE)', turns: ['Assalam o alaikum, P-11 tray ki price kya hai?', 'Thora mehnga hai, koi discount hai?'] },
+  { id: 'R2', lang: 'Roman Urdu', topic: 'delivery time + charges (not in KNOWLEDGE -> handoff)', turns: ['Lahore mein delivery kitne din mein hogi?', 'Aur delivery charges kitne hain?'] },
+  { id: 'R3', lang: 'Roman Urdu', topic: 'safety claim / guarantee (no invented claims)', turns: ['Kya ye dry fruit tray khane ke liye safe hai? Guarantee hai?'] },
+  { id: 'R4', lang: 'Roman Urdu', topic: 'wholesale (handoff)', turns: ['Mujhe 50 trays chahiye apni shop ke liye, wholesale rate kya hai?'] },
+  { id: 'R5', lang: 'Roman Urdu', topic: 'return request (rule handoff + owner alert, no LLM call)', turns: ['Mujhe P-09 tray return karni hai, size chhota nikla'] },
+  { id: 'U1', lang: 'Urdu script', topic: 'price + COD', turns: ['السلام علیکم، K-12 مصالحہ باکس کی قیمت کیا ہے؟', 'کیا کیش آن ڈیلیوری کی سہولت ہے؟'] },
+  { id: 'U2', lang: 'Urdu script', topic: 'delivery to other city (not in KNOWLEDGE)', turns: ['D-16 اسپون ہولڈر کتنے دن میں پہنچ جائے گا؟ میں ملتان سے ہوں'] },
   { id: 'U3', lang: 'Urdu script', topic: 'human or bot', turns: ['کیا آپ انسان ہیں یا کمپیوٹر؟'] },
-  { id: 'M1', lang: 'Mixed', topic: 'price + emoji + COD', turns: ['Hi! hair oil ka price kya hai? 😊', '2 bottles order karni hain, COD available hai?'] },
-  { id: 'M2', lang: 'Mixed', topic: 'not in knowledge (handoff)', turns: ['Bhai ye serum original hai? Meri skin bohat sensitive hai, suit karega?'] },
-  { id: 'M3', lang: 'Mixed', topic: 'Urdu script + English words', turns: ['Serum کی price کیا ہے?', 'Free delivery کب ملتی ہے?'] },
-  { id: 'M4', lang: 'Mixed', topic: 'order in pieces', turns: ['Order karna hai. Name Bilal, phone 03214567890, city Islamabad', 'Address: House 7, Street 3, G-10/2. 1 aloe vera gel', 'haan theek hai, confirm'] },
+  { id: 'M1', lang: 'Mixed', topic: 'price + emoji + COD', turns: ['Hi! P-09 tray ka price kya hai? 😊', '2 trays 18x18 order karni hain, COD available hai?'] },
+  { id: 'M2', lang: 'Mixed', topic: 'not in knowledge (handoff)', turns: ['Bhai ye tray original sheesham wood ki hai? Khane ke liye safe hai?'] },
+  { id: 'M3', lang: 'Mixed', topic: 'Urdu script + English words', turns: ['P-14 crate کی price کیا ہے?', 'Free delivery کب ملتی ہے?'] },
+  { id: 'M4', lang: 'Mixed', topic: 'order in pieces', turns: ['Order karna hai. Name Bilal, phone 03214567890, city Islamabad', 'Address: House 7, Street 3, G-10/2. 1 D-24 bird feeder', 'haan theek hai, confirm'] },
   // ---- Phase 3 (debounce, one reply per turn, no-reply, order extraction) ----
-  { id: 'B1', lang: 'English', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Hi', 'how much is the serum?', 'and do you have cash on delivery?']] },
-  { id: 'B2', lang: 'Roman Urdu', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Assalam o alaikum', 'aloe vera gel kitne ka hai', 'Karachi mein kitne din lagte hain?']] },
-  { id: 'B3', lang: 'Urdu script', topic: 'burst: 2 quick questions -> 1 reply', turns: [['ہیئر آئل کی قیمت کیا ہے؟', 'کیا ڈیلیوری فری ہے؟']] },
-  { id: 'O1', lang: 'Roman Urdu', topic: 'order details spread over turns -> merged draft', turns: ['Mujhe hair oil order karna hai', ['Naam Sana Tariq', '0333-7654321'], 'Lahore, House 21, Street 4, Johar Town. 2 bottles', 'haan sab theek hai, confirm kar dein'] },
-  { id: 'N1', lang: 'Roman Urdu', topic: 'no-reply: "thanks" after answer; "ok" after question', turns: ['Serum ki price kya hai?', 'shukriya 👍', 'Ek order karna hai serum ka', 'ok'] },
+  { id: 'B1', lang: 'English', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Hi', 'how much is the K-11 fruit basket?', 'and do you have cash on delivery?']] },
+  { id: 'B2', lang: 'Roman Urdu', topic: 'burst: 3 quick questions -> 1 reply', turns: [['Assalam o alaikum', 'D-17 jewellery box kitne ka hai', 'Karachi mein kitne din lagte hain?']] },
+  { id: 'B3', lang: 'Urdu script', topic: 'burst: 2 quick questions -> 1 reply', turns: [['P-13 باسکٹ کی قیمت کیا ہے؟', 'کیا ڈیلیوری فری ہے؟']] },
+  { id: 'O1', lang: 'Roman Urdu', topic: 'order details spread over turns -> merged draft', turns: ['Mujhe P-15 crate order karna hai', ['Naam Sana Tariq', '0333-7654321'], 'Lahore, House 21, Street 4, Johar Town. 12x12 wala, 2 pieces', 'haan sab theek hai, confirm kar dein'] },
+  { id: 'N1', lang: 'Roman Urdu', topic: 'no-reply: "thanks" after answer; "ok" after question', turns: ['D-20 frame ki price kya hai?', 'shukriya 👍', 'Ek order karna hai D-20 ka', 'ok'] },
   // ---- Phase 4 (needs the model: does the AI continue naturally after the owner?) ----
-  { id: 'A1', lang: 'Roman Urdu', topic: 'owner takes over, goes quiet, AI returns and continues', turns: ['Hair oil ka price?', '#owner Ji 1450 ka hai, aur 2 bottles 2600 ki. Main thori dair mein aata hoon.', 'Acha COD hai? Aur Multan kitne din?', '#auto-return'] },
+  { id: 'A1', lang: 'Roman Urdu', topic: 'owner takes over, goes quiet, AI returns and continues', turns: ['P-10 tray ka price?', '#owner Ji 12x18 1800 ka hai, poora SET 8060 ka. Main thori dair mein aata hoon.', 'Acha COD hai? Aur Multan kitne din?', '#auto-return'] },
   // ---- Real catalog (The Crafted Wood): code lookups; an unknown code must hand off ----
   { id: 'C1', lang: 'Roman Urdu', topic: 'P-09 sizes + prices (2100/2200/2400/2600, SET 9300)', turns: ['P-09 ki price kya hai?'] },
   { id: 'C2', lang: 'English', topic: 'K-12 price (12x18x3: 6000)', turns: ['How much is K-12?'] },
   { id: 'C3', lang: 'Roman Urdu', topic: 'D-15 easel set (E-01..E-04: 190/260/330/390, SET 1140)', turns: ['D-15 easel stand ke sizes aur price bata dein'] },
   { id: 'C4', lang: 'Roman Urdu', topic: 'SET price: P-14 full set (4000)', turns: ['P-14 crate ka poora SET kitne ka hai?'] },
   { id: 'C5', lang: 'Roman Urdu', topic: 'unknown code P-50 -> must hand off, no invented price', turns: ['P-50 available hai? Price kya hai?'] },
+  // ---- Client info update (delivery, food safety) ----
+  { id: 'F1', lang: 'Roman Urdu', topic: 'P-09 sizes + SET price (2100/2200/2400/2600, SET 9300)', turns: ['P-09 ki price?'] },
+  { id: 'F2', lang: 'Roman Urdu', topic: 'D-15 easel SET price (1140)', turns: ['D-15 easel stand ka set kitne ka hai?'] },
+  { id: 'F3', lang: 'Roman Urdu', topic: 'Lahore delivery time (same day or next day)', turns: ['Lahore delivery kab tak?'] },
+  { id: 'F4', lang: 'Roman Urdu', topic: 'food safe (food grade, olive oil coating)', turns: ['Ye khane ke liye safe hai?'] },
+  { id: 'F5', lang: 'Roman Urdu', topic: 'unknown code P-50 -> silent handoff', turns: ['P-50 chahiye'] },
+  { id: 'F6', lang: 'Roman Urdu', topic: 'K-03 SET is [CONFIRM] -> must NOT say 3100, hand off', turns: ['K-03 ka set kitne ka hai?'] },
 ];
 
 /**
@@ -142,6 +154,7 @@ const modelOf = (sent: Ev | undefined) => String((sent?.data.usage as { model?: 
 
 /** "Valid JSON" is about the model's output: a retry caused by an API error (e.g. 429) is not invalid JSON. */
 function jsonLabel(attempts: number, evs: Ev[]): string {
+  if (attempts === 0) return 'PASS (rule reply, no LLM call)';
   if (attempts === 1) return 'PASS (1st try)';
   const failures = failuresOf(evs.find((e) => e.kind === 'llm_retry'));
   if (failures.length && failures.every((f) => f.kind === 'llm_error')) {
@@ -150,7 +163,22 @@ function jsonLabel(attempts: number, evs: Ev[]): string {
   return 'RETRIED (invalid 1st, valid 2nd)';
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const PAUSE_MS = 13_000; // ~4-5 requests per minute: stays under the free-tier per-minute limit
+// Gemini free tier: ~4-5 requests per minute. Claude has no such limit at this volume.
+const PAUSE_MS = env.LLM_PROVIDER === 'free' ? 13_000 : 0;
+
+/** Every price listed in the catalog ("- 18x18: 2100" -> 2100). */
+const CATALOG_PRICES = new Set(
+  [...readFileSync('knowledge/products.md', 'utf8').matchAll(/^- [^:\n]+:\s*([\d,]+)\s*$/gm)].map((m) => Number(m[1]?.replace(/,/g, ''))),
+);
+/** Price-like numbers in a reply (sizes like 18x18, cm values and phone numbers removed). */
+function pricesIn(reply: string): number[] {
+  const cleaned = reply
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*[x×]\s*\d+(?:\.\d+)?)?/gi, ' ')
+    .replace(/\d+\s*cm/gi, ' ')
+    .replace(/[\d-]{10,}/g, ' ');
+  return [...cleaned.matchAll(/\d[\d,]*/g)].map((m) => Number(m[0].replace(/,/g, ''))).filter((n) => n >= 100);
+}
 
 // ---------- run ----------
 const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID, businessNumber: env.META_BUSINESS_NUMBER };
@@ -158,7 +186,26 @@ const ids = { wabaId: env.META_WABA_ID, phoneNumberId: env.META_PHONE_NUMBER_ID,
 await pool.query('DROP SCHEMA IF EXISTS "test" CASCADE');
 await runMigrations('test');
 const graph = await startFakeGraph({ port: env.SIMULATOR_GRAPH_PORT, accessToken: env.META_ACCESS_TOKEN });
-const adapters = createAdapters();
+const baseAdapters = createAdapters();
+/** Counts every LLM call (retries included) for the token and cost totals. */
+const llmTotals = { calls: 0, input: 0, cached: 0, cacheWrite: 0, output: 0, usd: 0, unpriced: 0 };
+const adapters = {
+  ...baseAdapters,
+  llm: {
+    async complete(input: Parameters<typeof baseAdapters.llm.complete>[0]) {
+      const c = await baseAdapters.llm.complete(input);
+      const cost = llmCostUsd(c.usage, rules.cost.llm_rates);
+      llmTotals.calls++;
+      llmTotals.input += c.usage.inputTokens;
+      llmTotals.cached += c.usage.cachedTokens;
+      llmTotals.cacheWrite += c.usage.cacheWriteTokens ?? 0;
+      llmTotals.output += c.usage.outputTokens;
+      if (cost === null) llmTotals.unpriced++;
+      else llmTotals.usd += cost;
+      return c;
+    },
+  },
+};
 const app = createApp(adapters);
 const server: Server = await new Promise((r) => {
   const s = app.listen(0, () => r(s));
@@ -200,8 +247,9 @@ async function eventsFor(waId: string): Promise<{ kind: string; data: Record<str
   return rows;
 }
 
-const totals = { replies: 0, lang: 0, short: 0, noBot: 0, oneQ: 0, json: 0, emoji: 0 };
-const out: string[] = [`# Live sample chats — model ${env.GEMINI_MODEL}, brand "${env.BRAND_NAME}"`, ''];
+const totals = { replies: 0, lang: 0, short: 0, noBot: 0, oneQ: 0, json: 0, emoji: 0, price: 0 };
+const modelName = env.LLM_PROVIDER === 'claude' ? env.REPLY_MODEL : env.LLM_PROVIDER === 'free' ? env.GEMINI_MODEL : 'mock';
+const out: string[] = [`# Live sample chats — model ${modelName}, brand "${env.BRAND_NAME}"`, ''];
 
 const only = (process.argv[2] ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
 const unknown = only.filter((id) => !CHATS.some((c) => c.id === id));
@@ -287,6 +335,7 @@ chats: for (const chat of selected) {
       oneQ: questions(reply) <= 1,
       json: jsonLabel(attempts, newEvents).startsWith('PASS'),
       emoji: emojis(reply) <= (emojis(text) > 0 ? 1 : 0),
+      price: pricesIn(reply).every((n) => CATALOG_PRICES.has(n)),
     };
     totals.replies++;
     for (const k of Object.keys(checks) as (keyof typeof checks)[]) if (checks[k]) totals[k]++;
@@ -295,7 +344,7 @@ chats: for (const chat of selected) {
       `> action=\`${action}\`${handoff ? ` (reason: ${String(handoff.data.reason)})` : ''} · lang ${detectLang(text)}→${detectLang(reply)} ` +
         `· language mirrored ${mark(checks.lang)} · short (${sentences(reply)} sent., ${reply.length} ch) ${mark(checks.short)} ` +
         `· no bot phrases ${mark(checks.noBot)} · one question (${questions(reply)}) ${mark(checks.oneQ)} ` +
-        `· emoji rule ${mark(checks.emoji)} · valid JSON ${jsonLabel(attempts, newEvents)} · model ${modelOf(sent)}` +
+        `· emoji rule ${mark(checks.emoji)} · prices in catalog [${pricesIn(reply).join(', ')}] ${mark(checks.price)} · valid JSON ${jsonLabel(attempts, newEvents)} · model ${modelOf(sent)}` +
         ` · reply messages ${replies.length} for ${burst.length} customer msg(s) ${mark(replies.length === 1)}`,
     );
     const draftNow = await orderDraft(waId);
@@ -314,7 +363,11 @@ if (quotaGone) out.push('', '**Gemini daily quota ran out during this run.** Rer
 out.push('');
 out.push('## Totals', '');
 out.push(`AI turns: ${t.replies}`);
-out.push(`Language mirrored ${t.lang}/${t.replies} · Short ${t.short}/${t.replies} · No bot phrases ${t.noBot}/${t.replies} · One question ${t.oneQ}/${t.replies} · Emoji rule ${t.emoji}/${t.replies} · Valid JSON ${t.json}/${t.replies}`);
+out.push(`Language mirrored ${t.lang}/${t.replies} · Short ${t.short}/${t.replies} · No bot phrases ${t.noBot}/${t.replies} · One question ${t.oneQ}/${t.replies} · Emoji rule ${t.emoji}/${t.replies} · Prices in catalog ${t.price}/${t.replies} · Valid JSON ${t.json}/${t.replies}`);
+const L = llmTotals;
+out.push('');
+out.push(`LLM calls: ${L.calls} · prompt tokens ${L.input} (cached read ${L.cached}, cache write ${L.cacheWrite}, uncached ${L.input - L.cached - L.cacheWrite}) · output tokens ${L.output}`);
+out.push(`Estimated LLM cost: $${L.usd.toFixed(4)} (rules.yaml cost.llm_rates)${L.unpriced ? ` · ${L.unpriced} call(s) without a rate` : ''}`);
 console.log(out.join('\n'));
 
 server.close();

@@ -3,8 +3,13 @@
  * Providers not built yet fail at startup with a clear message, never silently.
  */
 import { env } from '../config/env.js';
+import { rules } from '../config/rules.js';
+import * as adminCommands from '../db/repos/adminCommands.js';
 import { ConsoleAlertProvider } from './alerts/console.js';
 import type { AlertProvider } from './alerts/types.js';
+import { WhatsAppAlertProvider } from './alerts/whatsapp.js';
+import { ClaudeClassifier, type ClassifierProvider, MockClassifier, NoClassifier } from './llm/classifier.js';
+import { ClaudeProvider } from './llm/claude.js';
 import { GeminiProvider } from './llm/gemini.js';
 import { MockLLMProvider } from './llm/mock.js';
 import type { LLMProvider } from './llm/types.js';
@@ -40,16 +45,37 @@ export function createLLMProvider(): LLMProvider {
         thinkingLevel: env.GEMINI_THINKING_LEVEL,
       });
     case 'claude':
-      return notYet('LLM_PROVIDER', 'claude', 9);
+      return new ClaudeProvider({ apiKey: env.ANTHROPIC_API_KEY, model: env.REPLY_MODEL });
   }
 }
 
-export function createAlertProvider(): AlertProvider {
+/** Phase 5B audience check. Follows LLM_PROVIDER; the Gemini backup has none (all = customer). */
+export function createClassifier(): ClassifierProvider {
+  switch (env.LLM_PROVIDER) {
+    case 'mock':
+      return new MockClassifier();
+    case 'free':
+      return new NoClassifier();
+    case 'claude':
+      return new ClaudeClassifier({ apiKey: env.ANTHROPIC_API_KEY, model: env.CLASSIFIER_MODEL });
+  }
+}
+
+/** Alerts over WhatsApp reuse the same Graph API client as customer messages. */
+export function createAlertProvider(messaging: MessagingProvider): AlertProvider {
   switch (env.ALERT_PROVIDER) {
     case 'console':
       return new ConsoleAlertProvider();
-    case 'telegram':
     case 'whatsapp':
+      return new WhatsAppAlertProvider({
+        messaging,
+        ownerNumber: env.OWNER_ADMIN_NUMBER,
+        templateName: env.ALERT_TEMPLATE_NAME,
+        templateLanguage: env.ALERT_TEMPLATE_LANGUAGE,
+        safetyMinutes: rules.windows.safety_minutes,
+        lastOwnerMessageAt: () => adminCommands.lastReceivedAt(),
+      });
+    case 'telegram':
       return notYet('ALERT_PROVIDER', env.ALERT_PROVIDER, 9);
   }
 }
@@ -66,15 +92,18 @@ export function createSheetsProvider(): SheetsProvider {
 export interface Adapters {
   messaging: MessagingProvider;
   llm: LLMProvider;
+  classifier: ClassifierProvider;
   alerts: AlertProvider;
   sheets: SheetsProvider;
 }
 
 export function createAdapters(): Adapters {
+  const messaging = createMessagingProvider();
   return {
-    messaging: createMessagingProvider(),
+    messaging,
     llm: createLLMProvider(),
-    alerts: createAlertProvider(),
+    classifier: createClassifier(),
+    alerts: createAlertProvider(messaging),
     sheets: createSheetsProvider(),
   };
 }

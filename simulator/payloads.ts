@@ -74,15 +74,18 @@ export interface CustomerTextInput {
   wamid?: string;
   timestamp?: string;
   referral?: ReferralInput;
+  /** Sent inside a WhatsApp group (Groups API adds group_id to the message). */
+  groupId?: string;
 }
 
-/** Incoming customer text (optionally from a Click-to-WhatsApp ad). */
+/** Incoming customer text (optionally from a Click-to-WhatsApp ad, or in a group). */
 export function customerText(ids: BusinessIds, m: CustomerTextInput): object {
   return envelope(ids, 'messages', {
     contacts: contacts(m.from, m.name),
     messages: [
       {
         ...(m.referral ? { referral: m.referral } : {}),
+        ...(m.groupId ? { group_id: m.groupId } : {}),
         from: m.from,
         id: m.wamid ?? newWamid(),
         timestamp: m.timestamp ?? unixNow(),
@@ -280,3 +283,31 @@ export function igAdReferral(adId = '120226305854810999', headline = 'Shop on Wh
     ctwa_clid: `Aff-${randomBytes(30).toString('base64url')}`,
   };
 }
+
+export interface ContactSyncInput {
+  phone: string;
+  action: 'add' | 'remove';
+  name?: string;
+}
+
+/** Coexistence contact sync (smb_app_state_sync): contacts added/edited or removed on the owner's phone. */
+export function contactSync(ids: BusinessIds, items: ContactSyncInput[]): object {
+  return envelope(ids, 'smb_app_state_sync', {
+    state_sync: items.map((i) => ({
+      type: 'contact',
+      contact: {
+        phone_number: i.phone,
+        ...(i.action === 'add' && i.name ? { full_name: i.name, first_name: i.name.split(' ')[0] } : {}),
+      },
+      action: i.action,
+      metadata: { timestamp: unixNow() },
+    })),
+  });
+}
+
+/** Fake contact list on the owner's phone, used by the simulator's "contacts" command. */
+export const FAKE_CONTACTS: readonly { phone: string; name: string }[] = [
+  { phone: '923004445566', name: 'Ammi' },
+  { phone: '923007778899', name: 'Rafiq Supplier' },
+  { phone: '923331112233', name: 'TCS Rider' },
+];

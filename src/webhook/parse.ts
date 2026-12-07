@@ -6,6 +6,7 @@
  */
 import { z } from 'zod';
 import type {
+  ContactSyncEvent,
   CustomerMessageEvent,
   HistoryEvent,
   HistoryMessage,
@@ -53,6 +54,8 @@ const messageSchema = z.looseObject({
     .optional(),
   reaction: z.looseObject({ emoji: optStr }).optional(),
   context: z.looseObject({ id: optStr }).optional(),
+  /** Present when the message was sent in a WhatsApp group (Groups API): the bot never answers groups. */
+  group_id: optStr,
   referral: z
     .looseObject({
       source_url: optStr,
@@ -106,6 +109,7 @@ const changeSchema = z.looseObject({
     statuses: z.array(z.unknown()).optional(),
     message_echoes: z.array(z.unknown()).optional(),
     history: z.array(z.unknown()).optional(),
+    state_sync: z.array(z.unknown()).optional(),
   }),
 });
 
@@ -191,6 +195,7 @@ function parseMessages(
       from: r.data.from,
       profileName: contactNames.get(r.data.from),
       referral: r.data.referral as Referral | undefined,
+      ...(r.data.group_id ? { groupId: r.data.group_id } : {}),
       raw: item,
     });
   }
@@ -278,6 +283,34 @@ function parseHistory(items: unknown[], problems: string[]): InboundEvent[] {
   return out;
 }
 
+/**
+ * Coexistence contact sync (smb_app_state_sync): contacts the owner adds, edits ("add") or
+ * removes ("remove") in the WhatsApp Business app. Entries without a phone number (users who
+ * adopted a username) or with another type are skipped.
+ */
+const stateSyncSchema = z.looseObject({
+  type: z.string(),
+  action: z.string(),
+  contact: z.looseObject({ phone_number: optStr, full_name: optStr, first_name: optStr }).optional(),
+});
+
+function parseContactSync(items: unknown[], problems: string[]): InboundEvent[] {
+  const contacts: ContactSyncEvent['contacts'] = [];
+  for (const item of items) {
+    const r = stateSyncSchema.safeParse(item);
+    if (!r.success) {
+      problems.push('skipped malformed contact sync entry');
+      continue;
+    }
+    if (r.data.type !== 'contact' || (r.data.action !== 'add' && r.data.action !== 'remove')) continue;
+    const waId = r.data.contact?.phone_number?.replace(/\D/g, '');
+    if (!waId) continue;
+    const name = r.data.contact?.full_name ?? r.data.contact?.first_name;
+    contacts.push({ waId, action: r.data.action, ...(name ? { name } : {}) });
+  }
+  return contacts.length ? [{ kind: 'contact_sync', contacts }] : [];
+}
+
 function parseChange(change: z.infer<typeof changeSchema>, problems: string[]): InboundEvent[] {
   const { field, value } = change;
   switch (field) {
@@ -296,7 +329,7 @@ function parseChange(change: z.infer<typeof changeSchema>, problems: string[]): 
     case 'history':
       return parseHistory(value.history ?? [], problems);
     case 'smb_app_state_sync':
-      return [{ kind: 'app_state_sync', field, raw: value }];
+      return parseContactSync(value.state_sync ?? [], problems);
     case 'account_update':
       return [{ kind: 'account_update', field, raw: value }];
     default:

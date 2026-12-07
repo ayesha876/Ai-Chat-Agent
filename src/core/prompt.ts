@@ -2,12 +2,14 @@
  * Builds the system prompt from prompts/sales_agent.md (never edited by code).
  * At load time only:
  *   [BRAND]                              -> BRAND_NAME from .env
- *   [loaded from knowledge/products.md]  -> contents of knowledge/products.md (minus <!-- comments -->)
+ *   [loaded from knowledge/products.md]  -> contents of knowledge/products.md (minus <!-- comments -->,
+ *                                           [TO FILL] / [CONFIRM] values replaced by UNKNOWN)
  * Loaded once and cached; restart the server after editing either file.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { env } from '../config/env.js';
+import { markUnknownInfo } from './knowledgeMarkers.js';
 
 export const BRAND_PLACEHOLDER = '[BRAND]';
 export const KNOWLEDGE_PLACEHOLDER = '[loaded from knowledge/products.md]';
@@ -36,7 +38,10 @@ export function buildSystemPrompt(sources: PromptSources = {}): string {
 
   const template = readRequired(promptPath, 'system prompt');
   // HTML comments in the knowledge file are notes for humans (e.g. the DUMMY banner), not for the AI.
-  const knowledge = readRequired(knowledgePath, 'knowledge file').replace(/<!--[\s\S]*?-->/g, '').trim();
+  // [TO FILL] / [CONFIRM] values are replaced by UNKNOWN so the AI can never state them.
+  const knowledge = markUnknownInfo(
+    readRequired(knowledgePath, 'knowledge file').replace(/<!--[\s\S]*?-->/g, '').trim(),
+  );
   if (!knowledge) throw new Error(`knowledge file at ${knowledgePath} has no content outside comments`);
 
   if (!template.includes(KNOWLEDGE_PLACEHOLDER)) {

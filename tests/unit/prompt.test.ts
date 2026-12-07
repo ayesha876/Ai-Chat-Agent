@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseEnv } from '../../src/config/env.js';
+import { markUnknownInfo } from '../../src/core/knowledgeMarkers.js';
 import { BRAND_PLACEHOLDER, KNOWLEDGE_PLACEHOLDER, buildSystemPrompt } from '../../src/core/prompt.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'prompt-test-'));
@@ -20,13 +21,17 @@ describe('buildSystemPrompt', () => {
     expect(built).not.toContain(BRAND_PLACEHOLDER);
     expect(built).not.toContain(KNOWLEDGE_PLACEHOLDER);
     expect(built).toContain('You are the WhatsApp sales assistant for Glow & Co $1.');
-    // The whole knowledge file (whatever catalog it holds) is inserted, minus HTML comments.
-    const knowledge = readFileSync(resolve('knowledge/products.md'), 'utf8')
-      .replace(/^﻿/, '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .trim();
+    // The whole knowledge file (whatever catalog it holds) is inserted, minus HTML comments,
+    // with [TO FILL] / [CONFIRM] values replaced by UNKNOWN.
+    const knowledge = markUnknownInfo(
+      readFileSync(resolve('knowledge/products.md'), 'utf8')
+        .replace(/^﻿/, '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .trim(),
+    );
     expect(knowledge.length).toBeGreaterThan(0);
     expect(built).toContain(knowledge);
+    expect(built).not.toMatch(/\[(?:[A-Z ]*TO FILL|CONFIRM)/);
     // HTML comments (e.g. a DUMMY banner) are notes for humans and must not reach the AI.
     expect(built).not.toContain('<!--');
     // Everything before KNOWLEDGE is the original text with only [BRAND] replaced.

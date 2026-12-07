@@ -77,11 +77,38 @@ describe('parseWebhook', () => {
     expect(parseWebhook(P.historyDeclined(ids)).events[0]).toMatchObject({ kind: 'history_error' });
   });
 
-  it('passes through app state sync, account update and unknown fields', () => {
+  it('passes through account update and unknown fields; an empty contact sync gives no event', () => {
     const make = (field: string) => ({ object: 'whatsapp_business_account', entry: [{ id: '1', changes: [{ field, value: {} }] }] });
-    expect(parseWebhook(make('smb_app_state_sync')).events[0]?.kind).toBe('app_state_sync');
+    expect(parseWebhook(make('smb_app_state_sync')).events).toEqual([]);
     expect(parseWebhook(make('account_update')).events[0]?.kind).toBe('account_update');
     expect(parseWebhook(make('something_new')).events[0]).toMatchObject({ kind: 'unknown', field: 'something_new' });
+  });
+
+  it('parses a contact sync (Meta smb_app_state_sync shape): add with name, remove, skips username-only', () => {
+    const payload = P.contactSync(ids, [
+      { phone: '923004445566', action: 'add', name: 'Ammi Jaan' },
+      { phone: '923007778899', action: 'remove' },
+    ]) as { entry: { changes: { value: { state_sync: unknown[] } }[] }[] };
+    // A user who adopted a username has no phone_number: skipped.
+    payload.entry[0]!.changes[0]!.value.state_sync.push({ type: 'contact', contact: { user_id: 'US.1' }, action: 'add' });
+    const { events, problems } = parseWebhook(payload);
+    expect(problems).toEqual([]);
+    expect(events).toEqual([
+      {
+        kind: 'contact_sync',
+        contacts: [
+          { waId: '923004445566', action: 'add', name: 'Ammi Jaan' },
+          { waId: '923007778899', action: 'remove' },
+        ],
+      },
+    ]);
+  });
+
+  it('marks a message sent in a WhatsApp group with its group id', () => {
+    const { events } = parseWebhook(P.customerText(ids, { from: '92301', name: 'A', body: 'hi sab', groupId: 'G1' }));
+    expect((events[0] as CustomerMessageEvent).groupId).toBe('G1');
+    const plain = parseWebhook(P.customerText(ids, { from: '92301', name: 'A', body: 'hi' }));
+    expect((plain.events[0] as CustomerMessageEvent).groupId).toBeUndefined();
   });
 
   it('handles batched payloads (multiple entries and changes)', () => {
