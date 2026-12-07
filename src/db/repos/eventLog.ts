@@ -68,13 +68,24 @@ export async function logEventSafe(kind: EventKind, conversationId: number | nul
   );
 }
 
+/** Event data holding an order: the customer's name, phone and address. */
+const ORDER_KEYS: ReadonlySet<string> = new Set(['order', 'droppedDraft']);
+
+/** The data for the server log: orders are reduced to the names of their fields. */
+function withoutOrderDetails(data: object): object {
+  return Object.fromEntries(
+    Object.entries(data).map(([key, value]) => [key, ORDER_KEYS.has(key) && value ? Object.keys(value) : value]),
+  );
+}
+
+/** Writes the full event to event_log; the server log gets it without customer details. */
 export async function logEvent(
   kind: EventKind,
   conversationId: number | null,
   data: object = {},
   db: Db = pool,
 ): Promise<void> {
-  logger.info({ kind, conversationId, ...data }, kind);
+  logger.info({ kind, conversationId, ...withoutOrderDetails(data) }, kind);
   await db.query(
     `INSERT INTO event_log (conversation_id, kind, data, business_id)
      VALUES ($1, $2, $3, (SELECT business_id FROM conversations WHERE id = $1))`,
