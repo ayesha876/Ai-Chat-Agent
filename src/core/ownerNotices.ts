@@ -21,12 +21,14 @@ const quote = (text: string) => {
   return ` Customer: "${t.length > SNIPPET_CHARS ? `${t.slice(0, SNIPPET_CHARS - 3)}...` : t}"`;
 };
 
-async function send(adapters: Adapters, conversationId: number, kind: string, text: string): Promise<void> {
+async function send(adapters: Adapters, conversationId: number, kind: string, text: string): Promise<boolean> {
   try {
     await adapters.alerts.sendText(text);
+    return true;
   } catch (err) {
     logger.error({ err, conversationId, kind }, 'owner notice failed');
     await logEventSafe('owner_alert_failed', conversationId, { kind, text });
+    return false;
   }
 }
 
@@ -53,13 +55,13 @@ export async function notifyDeliveryFailed(adapters: Adapters, c: Conversation, 
 
 /** Messages above the rate limit get no AI answer: the owner must know that someone may be waiting. */
 export async function notifyRateLimited(adapters: Adapters, c: Conversation, limit: NonNullable<LimitReached>): Promise<void> {
-  const kind = limit === 'sender' ? 'sender_rate_limited' : 'total_rate_limited';
-  const alreadyTold = await hasRecentEvent(kind, limit === 'sender' ? c.id : null, RATE_NOTICE_HOURS);
-  await logEventSafe(kind, c.id);
-  if (alreadyTold) return;
+  await logEventSafe('rate_limited', c.id, { kind: limit });
+  const notice = limit === 'sender' ? 'sender_limit_notice' : 'total_limit_notice';
+  if (await hasRecentEvent(notice, limit === 'sender' ? c.id : null, RATE_NOTICE_HOURS)) return;
   const text =
     limit === 'sender'
       ? `${who(c)} bohat zyada messages bhej raha hai. Kuch messages ka jawab AI nahi dega. Chat check karein.`
       : 'Ek minute mein bohat zyada messages aaye. Kuch customers ko AI ne jawab nahi diya. Chats check karein.';
-  await send(adapters, c.id, kind, text);
+  // Only a notice that went out counts, so a failed one is tried again with the next message.
+  if (await send(adapters, c.id, notice, text)) await logEventSafe(notice, c.id);
 }

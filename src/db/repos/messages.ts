@@ -16,8 +16,6 @@ export interface NewMessage {
   media?: MediaInfo;
   contextWamid?: string;
   raw?: unknown;
-  /** Above the rate limit: stored, but never given to the AI. */
-  overLimit?: boolean;
   sentAt: Date;
 }
 
@@ -25,8 +23,8 @@ export interface NewMessage {
 export async function insertIfNew(m: NewMessage, db: Db = pool): Promise<boolean> {
   const { rowCount } = await db.query(
     `INSERT INTO messages
-       (conversation_id, wamid, direction, sender, origin, type, body, media, context_wamid, raw, sent_at, over_limit, business_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, (SELECT business_id FROM conversations WHERE id = $1))
+       (conversation_id, wamid, direction, sender, origin, type, body, media, context_wamid, raw, sent_at, business_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, (SELECT business_id FROM conversations WHERE id = $1))
      ON CONFLICT (wamid) DO NOTHING`,
     [
       m.conversationId,
@@ -40,10 +38,14 @@ export async function insertIfNew(m: NewMessage, db: Db = pool): Promise<boolean
       m.contextWamid ?? null,
       m.raw === undefined ? null : JSON.stringify(m.raw),
       m.sentAt,
-      m.overLimit ?? false,
     ],
   );
   return rowCount === 1;
+}
+
+/** Arrived above the rate limit: stays stored, but is never given to the AI. */
+export async function markOverLimit(wamid: string, db: Db = pool): Promise<void> {
+  await db.query('UPDATE messages SET over_limit = true WHERE wamid = $1', [wamid]);
 }
 
 export interface HistoryMessage {

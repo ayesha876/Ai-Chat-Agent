@@ -63,8 +63,9 @@ export type EventKind =
   | 'summary_updated'
   | 'summary_failed'
   | 'ai_budget_alert'
-  | 'sender_rate_limited'
-  | 'total_rate_limited';
+  | 'rate_limited'
+  | 'sender_limit_notice'
+  | 'total_limit_notice';
 
 /** Audit log that never throws: for paths where a DB blip must not abort a reply or an owner alert. */
 export async function logEventSafe(kind: EventKind, conversationId: number | null, data: object = {}): Promise<void> {

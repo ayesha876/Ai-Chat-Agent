@@ -47,7 +47,6 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
   if (e.from === env.OWNER_ADMIN_NUMBER) return handleAdminMessage(adapters, e);
 
   const receivedAt = new Date(); // debounce runs on our clock, not Meta's (retries can arrive late)
-  const limit = inboundLimiter.check(e.from, receivedAt.getTime());
   const result = await withTransaction(async (tx) => {
     const convo = await conversations.upsertOnCustomerMessage(e.from, e.profileName, e.timestamp, tx);
     const isNew = await messages.insertIfNew(
@@ -61,11 +60,13 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         media: e.media,
         contextWamid: e.contextWamid,
         raw: e.raw,
-        overLimit: limit !== null,
         sentAt: e.timestamp,
       },
       tx,
     );
+    // Only new messages count, not the ones Meta delivers again.
+    const limit = isNew ? inboundLimiter.check(e.from, receivedAt.getTime()) : null;
+    if (limit) await messages.markOverLimit(e.wamid, tx);
     if (isNew && e.referral) {
       const source = detectEntrySource(e.referral);
       const freeUntil = opensFreeWindow(e.referral)
@@ -93,10 +94,10 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         tx,
       );
     }
-    return { convo, isNew, gate };
+    return { convo, isNew, gate, limit };
   });
 
-  const { convo, isNew, gate } = result;
+  const { convo, isNew, gate, limit } = result;
   if (!isNew) {
     await logEvent('duplicate_ignored', convo.id, { wamid: e.wamid });
     return;

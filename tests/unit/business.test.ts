@@ -136,6 +136,7 @@ const NO_FILTER_NEEDED: Readonly<Record<string, string>> = {
   'conversations.listOwnerChats': ALL_CHATS,
   'messages.lastUnansweredCustomerWamid': ONE_CHAT,
   'messages.applyStatus': ONE_CHAT,
+  'messages.markOverLimit': ONE_CHAT,
   'messages.hasAiMessage': ONE_CHAT,
   'eventLog.hasRecentEvent': 'one chat, or the rate limit that both businesses share',
   'llmUsage.callsToday': ONE_CHAT,

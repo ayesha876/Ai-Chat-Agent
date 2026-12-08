@@ -9,7 +9,7 @@ import * as conversations from '../db/repos/conversations.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import { logger } from '../logger.js';
-import { recordAiUsage } from './aiLimits.js';
+import { aiLimitReached, recordAiUsage } from './aiLimits.js';
 import { toChatTurns } from './history.js';
 import { llmCostUsd } from './llmCost.js';
 
@@ -24,10 +24,13 @@ export async function refreshSummary(adapters: Adapters, conversationId: number)
     const convo = await conversations.findById(conversationId);
     if (!convo?.businessId) return;
     const rows = await messages.notSummarized(convo.id, convo.businessId, convo.summaryUntilId, MAX_UNSUMMARIZED);
-    if (rows.length < SUMMARIZE_AT) return;
+    if (rows.length < SUMMARIZE_AT || (await aiLimitReached(adapters, convo.id))) return;
     const old = rows.slice(0, -KEEP_MESSAGES);
     const untilId = old.at(-1)?.id;
-    const { text, usage } = await adapters.summarizer.summarize(convo.summary, toChatTurns(old));
+    const { text, usage } = await adapters.summarizer.summarize(convo.summary, toChatTurns(old)).catch(async (err: unknown) => {
+      await recordAiUsage(convo.id, null, 1);
+      throw err;
+    });
     await recordAiUsage(convo.id, usage);
     if (!text || untilId === undefined) return;
     const saved = await conversations.setSummary(convo, text, untilId);

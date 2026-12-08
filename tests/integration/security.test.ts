@@ -7,6 +7,7 @@ import { createApp } from '../../src/app.js';
 import { rules } from '../../src/config/rules.js';
 import { drainBackground } from '../../src/core/background.js';
 import { inboundLimiter } from '../../src/core/rateLimit.js';
+import { refreshSummary } from '../../src/core/summary.js';
 import { pool } from '../../src/db/pool.js';
 import * as llmUsage from '../../src/db/repos/llmUsage.js';
 import { deleteOldText } from '../../src/db/repos/retention.js';
@@ -117,7 +118,67 @@ describe('too many messages', () => {
   });
 });
 
+describe('too many messages: the owner notice', () => {
+  const flood = async (waId: string) => {
+    for (let i = 0; i < limits.messages_per_minute_per_customer; i++) inboundLimiter.check(waId, Date.now());
+    await post(waId, 'one more');
+  };
+
+  it('a failed notice is tried again, and an hour after the last notice there is a new one', async () => {
+    const waId = nextNumber();
+    vi.spyOn(adapters.alerts, 'sendText').mockRejectedValueOnce(new Error('down'));
+    await flood(waId);
+    expect(alerts).toHaveLength(0);
+    await flood(waId);
+    expect(alerts).toHaveLength(1);
+
+    await q("UPDATE event_log SET created_at = created_at - interval '50 minutes' WHERE conversation_id = $1", [(await chat(waId)).id]);
+    await flood(waId);
+    expect(alerts).toHaveLength(1);
+    await q("UPDATE event_log SET created_at = created_at - interval '50 minutes' WHERE conversation_id = $1", [(await chat(waId)).id]);
+    await flood(waId);
+    expect(alerts).toHaveLength(2);
+  });
+
+  it('the same message delivered again by Meta does not count', async () => {
+    const waId = nextNumber();
+    const check = vi.spyOn(inboundLimiter, 'check');
+    const payload = P.customerText(ids, { from: waId, name: 'Test', body: 'P-09 tray?' });
+    for (let i = 0; i < 3; i++) await postSigned(app, payload);
+    await settle(adapters);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('daily AI limits', () => {
+  it('the day starts at midnight in Pakistan', async () => {
+    const waId = nextNumber();
+    await says(waId, 'P-09 tray ka rate?');
+    const { id } = await chat(waId);
+    await q("UPDATE llm_usage SET calls = 7, created_at = '2026-12-08T18:59:00Z'"); // 23:59 in Karachi
+    const callsAt = (now: string) => llmUsage.callsToday(id, new Date(now), rules.admin.timezone);
+    expect(await callsAt('2026-12-08T18:59:30Z')).toBe(7);
+    expect(await callsAt('2026-12-08T19:00:30Z')).toBe(0);
+  });
+
+  it('no summary at the limit; a failed summary counts as a call', async () => {
+    const waId = nextNumber();
+    await says(waId, 'P-09 tray ka rate?');
+    const { id } = await chat(waId);
+    await q(
+      `INSERT INTO messages (conversation_id, wamid, direction, sender, type, body, sent_at, business_id)
+       SELECT $1, 'sum' || g, 'in', 'customer', 'text', 'line ' || g, now(), 'wood' FROM generate_series(1, 25) g`,
+      [id],
+    );
+    const summarize = vi.spyOn(adapters.summarizer, 'summarize').mockRejectedValue(new Error('down'));
+    await q('DELETE FROM llm_usage');
+    await refreshSummary(adapters, id);
+    expect(await llmUsage.callsToday(id, new Date(), rules.admin.timezone)).toBe(1);
+    await llmUsage.record(id, limits.ai_calls_per_customer_per_day, 0);
+    await refreshSummary(adapters, id);
+    expect(summarize).toHaveBeenCalledTimes(1);
+  });
+
   it('counts the calls and tokens of every reply', async () => {
     const waId = nextNumber();
     await says(waId, 'P-09 tray ka rate?');
