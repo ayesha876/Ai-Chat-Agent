@@ -12,6 +12,8 @@ import type { LimitReached } from './rateLimit.js';
 const SNIPPET_CHARS = 80;
 /** At most one "too many messages" notice in this many hours (per chat, or for the total limit). */
 const RATE_NOTICE_HOURS = 1;
+/** Notices being sent right now: messages that arrive together must not each send one. */
+const noticesInProgress = new Set<string>();
 
 const who = (c: Pick<Conversation, 'waId' | 'customerName'>) => (c.customerName ? `${c.customerName} (${c.waId})` : c.waId);
 
@@ -57,11 +59,19 @@ export async function notifyDeliveryFailed(adapters: Adapters, c: Conversation, 
 export async function notifyRateLimited(adapters: Adapters, c: Conversation, limit: NonNullable<LimitReached>): Promise<void> {
   await logEventSafe('rate_limited', c.id, { kind: limit });
   const notice = limit === 'sender' ? 'sender_limit_notice' : 'total_limit_notice';
-  if (await hasRecentEvent(notice, limit === 'sender' ? c.id : null, RATE_NOTICE_HOURS)) return;
-  const text =
-    limit === 'sender'
-      ? `${who(c)} bohat zyada messages bhej raha hai. Kuch messages ka jawab AI nahi dega. Chat check karein.`
-      : 'Ek minute mein bohat zyada messages aaye. Kuch customers ko AI ne jawab nahi diya. Chats check karein.';
-  // Only a notice that went out counts, so a failed one is tried again with the next message.
-  if (await send(adapters, c.id, notice, text)) await logEventSafe(notice, c.id);
+  const chatId = limit === 'sender' ? c.id : null;
+  const key = `${notice}:${chatId}`;
+  if (noticesInProgress.has(key)) return;
+  noticesInProgress.add(key);
+  try {
+    if (await hasRecentEvent(notice, chatId, RATE_NOTICE_HOURS)) return;
+    const text =
+      limit === 'sender'
+        ? `${who(c)} bohat zyada messages bhej raha hai. Kuch messages ka jawab AI nahi dega. Chat check karein.`
+        : 'Ek minute mein bohat zyada messages aaye. Kuch customers ko AI ne jawab nahi diya. Chats check karein.';
+    // Only a notice that went out counts, so a failed one is tried again with the next message.
+    if (await send(adapters, c.id, notice, text)) await logEventSafe(notice, c.id);
+  } finally {
+    noticesInProgress.delete(key);
+  }
 }
