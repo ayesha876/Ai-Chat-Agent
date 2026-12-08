@@ -322,3 +322,15 @@ cost:
       cache_write: 0.125
   # Log a warning when a single prompt to the AI is bigger than this many tokens.
   llm_prompt_warn_tokens: 50000
+
+# Limits for both businesses together. A "day" is a day in admin.timezone.
+limits:
+  # Messages above these are stored, but not given to the AI.
+  messages_per_minute_per_customer: 30
+  messages_per_minute_total: 300
+  # Then the customer gets the holding reply and the chat goes to the owner.
+  ai_calls_per_customer_per_day: 40
+  # All chats together. The owner is told at 80%; at 100% the AI stops until midnight.
+  ai_tokens_per_day: 5000000
+  # Message text older than this is deleted for good. Orders are never deleted.
+  retention_days: 90

@@ -1,5 +1,5 @@
 /** Audit trail: rule triggers, mode changes, admin commands, AI decisions, errors. */
-import { logger } from '../../logger.js';
+import { cleanError, logger } from '../../logger.js';
 import { type Db, pool } from '../pool.js';
 
 export type EventKind =
@@ -61,7 +61,10 @@ export type EventKind =
   | 'free_window_updated'
   | 'cost_alert'
   | 'summary_updated'
-  | 'summary_failed';
+  | 'summary_failed'
+  | 'ai_budget_alert'
+  | 'sender_rate_limited'
+  | 'total_rate_limited';
 
 /** Audit log that never throws: for paths where a DB blip must not abort a reply or an owner alert. */
 export async function logEventSafe(kind: EventKind, conversationId: number | null, data: object = {}): Promise<void> {
@@ -77,10 +80,6 @@ const CODE_KEYS: ReadonlySet<string> = new Set([
 ]);
 /** One word such as "rule:ai_off": not a phone number and not a sentence. */
 const CODE_RE = /^[a-z][a-z_:]{0,59}$/;
-
-/** Error messages can quote what the customer or the AI wrote, or contain a phone number. */
-const cleanError = (message: string): string =>
-  message.replace(/(["'`]).*\1/gs, '"..."').replace(/\+?\d[\d\s-]{6,}\d/g, '[number]').slice(0, 300);
 
 function forServerLog(key: string, value: unknown): unknown {
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
@@ -116,11 +115,11 @@ export async function logEvent(
   );
 }
 
-/** True if this chat already has an event of this kind in the last `hours`. */
-export async function hasRecentEvent(kind: EventKind, conversationId: number, hours: number, db: Db = pool): Promise<boolean> {
+/** True if this chat (null = any chat) already has an event of this kind in the last `hours`. */
+export async function hasRecentEvent(kind: EventKind, conversationId: number | null, hours: number, db: Db = pool): Promise<boolean> {
   const { rowCount } = await db.query(
     `SELECT 1 FROM event_log
-      WHERE conversation_id = $1 AND kind = $2 AND created_at > now() - make_interval(hours => $3) LIMIT 1`,
+      WHERE ($1::bigint IS NULL OR conversation_id = $1) AND kind = $2 AND created_at > now() - make_interval(hours => $3) LIMIT 1`,
     [conversationId, kind, hours],
   );
   return (rowCount ?? 0) > 0;

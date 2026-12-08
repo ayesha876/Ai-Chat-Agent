@@ -1,6 +1,7 @@
 /**
  * Generates and sends the reply for a customer turn (run by the reply worker after debounce):
- *   who is writing (core/audience.ts) -> no-reply check ("ok"/"thanks" -> read only)
+ *   daily AI limits (core/aiLimits.ts; reached -> holding reply + owner)
+ *   -> who is writing (core/audience.ts) -> no-reply check ("ok"/"thanks" -> read only)
  *   -> business by keywords (core/businessRouter.ts) -> handoff rules (rules.yaml; match -> canned holding reply + owner, no LLM call)
  *   -> still no business: AI check, then one fixed question, then the owner
  *   -> read receipt + typing -> last N messages -> LLM (validated JSON, 1 retry)
@@ -34,6 +35,7 @@ import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
 import { pricingOf } from '../pricing/store.js';
 import { decide } from './agent.js';
+import { type AiLimit, aiLimitReached, recordAiUsage } from './aiLimits.js';
 import { replyGate, screenTurn } from './audience.js';
 import { isAiEnabled, routeByClassifier, routeByKeywords } from './businessRouter.js';
 import type { AgentDecision } from './agentOutput.js';
@@ -443,6 +445,21 @@ async function loadQuoteSession(
   };
 }
 
+/** A daily AI limit is reached: only the free checks run, then the holding reply and the owner. */
+async function replyAtLimit(
+  adapters: Adapters,
+  convo: Conversation,
+  limit: AiLimit,
+  rows: readonly HistoryMessage[],
+  t: Turn,
+  opts: ReplyOptions,
+): Promise<ReplyOutcome> {
+  if (await skipIfNoReplyNeeded(adapters, convo.id, rows, t.replyToWamid)) return 'no_reply';
+  if (await windowClosed(adapters, convo.id, t.replyToWamid, 'before_llm', t.texts.at(-1) ?? '')) return 'window_closed';
+  const match = { ...limit, phrase: '', language: detectLanguage(t.texts) };
+  return replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts);
+}
+
 export async function replyToCustomer(
   adapters: Adapters,
   conversationId: number,
@@ -463,14 +480,16 @@ export async function replyToCustomer(
   const turnTexts = toChatTurns(turnRows).map((t) => t.text);
   const lastCustomerText = turnTexts.at(-1) ?? '';
   if (await blockedNumber(current, replyToWamid, 'before_llm')) return 'dropped';
+  const turnMessages = turnRows.map((m) => ({ type: m.type, text: m.body ?? '' }));
+  const earlierTexts = rows.filter((m) => m.sender === 'customer' && !turnRows.includes(m)).map((m) => m.body ?? '');
+  const turn: Turn = { texts: turnTexts, messages: turnMessages, earlierTexts, replyToWamid, startedAt };
+  const limit = await aiLimitReached(adapters, conversationId);
+  if (limit) return replyAtLimit(adapters, current, limit, rows, turn, opts);
   const screened = await screenTurn(adapters.classifier, current, turnTexts);
   if (await isNotCustomer(current, screened.verdict, replyToWamid)) return 'not_customer';
   if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.
   if (await windowClosed(adapters, conversationId, replyToWamid, 'before_llm', lastCustomerText)) return 'window_closed';
-  const turnMessages = turnRows.map((m) => ({ type: m.type, text: m.body ?? '' }));
-  const earlierTexts = rows.filter((m) => m.sender === 'customer' && !turnRows.includes(m)).map((m) => m.body ?? '');
-  const turn: Turn = { texts: turnTexts, messages: turnMessages, earlierTexts, replyToWamid, startedAt };
   const routed = await routeOrAnswer(adapters, current, turn, screened.business, opts);
   if ('outcome' in routed) return routed.outcome;
   const { convo, businessId } = routed;
@@ -482,6 +501,7 @@ export async function replyToCustomer(
   const { session, notes, details } = await loadQuoteSession(convo, businessId, turnTexts.join('\n'));
   const input = { systemPrompt: systemPrompt(businessId), history, ...(notes && { notes }) };
   const result = await decide(adapters.llm, input, session?.newAttempt);
+  await recordAiUsage(conversationId, result.usage, result.failures.filter((f) => f.kind === 'llm_error').length);
   if (!result.ok) {
     const costUsd = result.usage && llmCostUsd(result.usage, rules.cost.llm_rates);
     await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures, usage: result.usage, costUsd });

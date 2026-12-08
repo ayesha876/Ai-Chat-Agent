@@ -5,10 +5,13 @@
  */
 import type { Adapters } from '../adapters/index.js';
 import type { Conversation } from '../db/repos/conversations.js';
-import { logEventSafe } from '../db/repos/eventLog.js';
+import { hasRecentEvent, logEventSafe } from '../db/repos/eventLog.js';
 import { logger } from '../logger.js';
+import type { LimitReached } from './rateLimit.js';
 
 const SNIPPET_CHARS = 80;
+/** At most one "too many messages" notice in this many hours (per chat, or for the total limit). */
+const RATE_NOTICE_HOURS = 1;
 
 const who = (c: Pick<Conversation, 'waId' | 'customerName'>) => (c.customerName ? `${c.customerName} (${c.waId})` : c.waId);
 
@@ -46,4 +49,17 @@ export async function notifyDeliveryFailed(adapters: Adapters, c: Conversation, 
     'delivery_failed',
     `${who(c)}: AI ka message deliver nahi hua${code}. Chat check karein aur app se reply karein.`,
   );
+}
+
+/** Messages above the rate limit get no AI answer: the owner must know that someone may be waiting. */
+export async function notifyRateLimited(adapters: Adapters, c: Conversation, limit: NonNullable<LimitReached>): Promise<void> {
+  const kind = limit === 'sender' ? 'sender_rate_limited' : 'total_rate_limited';
+  const alreadyTold = await hasRecentEvent(kind, limit === 'sender' ? c.id : null, RATE_NOTICE_HOURS);
+  await logEventSafe(kind, c.id);
+  if (alreadyTold) return;
+  const text =
+    limit === 'sender'
+      ? `${who(c)} bohat zyada messages bhej raha hai. Kuch messages ka jawab AI nahi dega. Chat check karein.`
+      : 'Ek minute mein bohat zyada messages aaye. Kuch customers ko AI ne jawab nahi diya. Chats check karein.';
+  await send(adapters, c.id, kind, text);
 }

@@ -101,6 +101,14 @@ const rulesSchema = z.object({
   admin: z.object({
     timezone: z.string().refine(isTimeZone, 'IANA time zone like Asia/Karachi'),
   }),
+  limits: z.object({
+    messages_per_minute_per_customer: z.number().int().min(1).max(1000),
+    messages_per_minute_total: z.number().int().min(1).max(100_000),
+    ai_calls_per_customer_per_day: z.number().int().min(1).max(10_000),
+    ai_tokens_per_day: z.number().int().min(1).max(1_000_000_000),
+    // At least a week, so a typing mistake cannot delete current chats.
+    retention_days: z.number().int().min(7).max(3650),
+  }),
   windows: z.object({
     safety_minutes: z.number().int().min(0).max(120),
   }),

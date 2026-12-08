@@ -24,6 +24,7 @@ import type { AudienceVerdict } from '../db/repos/audience.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import { logger } from '../logger.js';
+import { recordAiUsage } from './aiLimits.js';
 import { llmCostUsd } from './llmCost.js';
 import { normalizeCloser } from './noReply.js';
 import { containsPhrase } from './ruleEngine.js';
@@ -72,6 +73,7 @@ export interface ScreenedTurn {
 async function classify(classifier: ClassifierProvider, conversationId: number, texts: readonly string[]): Promise<ScreenedTurn> {
   try {
     const { label, business, usage } = await classifier.classify(texts, env.BRAND_NAME);
+    await recordAiUsage(conversationId, usage);
     await logEventSafe('audience_classified', conversationId, {
       label,
       business,
@@ -84,6 +86,7 @@ async function classify(classifier: ClassifierProvider, conversationId: number, 
   } catch (err) {
     // Never leave a possible customer unanswered because the check failed.
     logger.error({ err, conversationId }, 'audience classifier failed: treating as customer');
+    await recordAiUsage(conversationId, null, 1);
     await logEventSafe('audience_classifier_failed', conversationId, { error: (err as Error).message });
     return { verdict: { kind: 'customer', decidedBy: 'fallback', detail: 'classifier_error' }, business: null };
   }

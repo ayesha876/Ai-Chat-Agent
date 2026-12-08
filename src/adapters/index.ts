@@ -78,7 +78,7 @@ export function createSummarizer(): SummaryProvider {
 export function createAlertProvider(messaging: MessagingProvider): AlertProvider {
   switch (env.ALERT_PROVIDER) {
     case 'console':
-      return new ConsoleAlertProvider();
+      return new ConsoleAlertProvider(env.NODE_ENV !== 'production');
     case 'whatsapp':
       return new WhatsAppAlertProvider({
         messaging,

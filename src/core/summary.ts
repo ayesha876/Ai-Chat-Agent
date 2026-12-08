@@ -9,6 +9,7 @@ import * as conversations from '../db/repos/conversations.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
 import { logger } from '../logger.js';
+import { recordAiUsage } from './aiLimits.js';
 import { toChatTurns } from './history.js';
 import { llmCostUsd } from './llmCost.js';
 
@@ -27,6 +28,7 @@ export async function refreshSummary(adapters: Adapters, conversationId: number)
     const old = rows.slice(0, -KEEP_MESSAGES);
     const untilId = old.at(-1)?.id;
     const { text, usage } = await adapters.summarizer.summarize(convo.summary, toChatTurns(old));
+    await recordAiUsage(convo.id, usage);
     if (!text || untilId === undefined) return;
     const saved = await conversations.setSummary(convo, text, untilId);
     const costUsd = usage && llmCostUsd(usage, rules.cost.llm_rates);

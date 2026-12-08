@@ -28,6 +28,8 @@ import { type InboundGate, inboundGate } from './audience.js';
 import { assignBusiness } from './businessRouter.js';
 import { detectEntrySource, opensFreeWindow } from './entrySource.js';
 import { isInFlight } from './inflight.js';
+import { notifyRateLimited } from './ownerNotices.js';
+import { inboundLimiter } from './rateLimit.js';
 import { handleStatus } from './statusEvents.js';
 
 const HOUR_MS = 3_600_000;
@@ -45,6 +47,7 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
   if (e.from === env.OWNER_ADMIN_NUMBER) return handleAdminMessage(adapters, e);
 
   const receivedAt = new Date(); // debounce runs on our clock, not Meta's (retries can arrive late)
+  const limit = inboundLimiter.check(e.from, receivedAt.getTime());
   const result = await withTransaction(async (tx) => {
     const convo = await conversations.upsertOnCustomerMessage(e.from, e.profileName, e.timestamp, tx);
     const isNew = await messages.insertIfNew(
@@ -58,6 +61,7 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
         media: e.media,
         contextWamid: e.contextWamid,
         raw: e.raw,
+        overLimit: limit !== null,
         sentAt: e.timestamp,
       },
       tx,
@@ -79,7 +83,7 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
       : { reply: true };
     // Debounce: schedule (or push back) the ONE reply for this turn, atomically with storing
     // the message, so a crash can never store a message without a pending reply.
-    const replies = isNew && gate.reply && convo.mode === 'ai' && !NO_REPLY_TYPES.has(e.type);
+    const replies = isNew && !limit && gate.reply && convo.mode === 'ai' && !NO_REPLY_TYPES.has(e.type);
     if (replies) {
       await replyJobs.schedule(
         convo.id,
@@ -102,6 +106,7 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
     return;
   }
   if (convo.mode !== 'ai') return; // owner is handling this chat: AI stays silent
+  if (limit) return notifyRateLimited(adapters, convo, limit);
   if (NO_REPLY_TYPES.has(e.type)) {
     await logEvent('no_reply_type', convo.id, { wamid: e.wamid, type: e.type });
   }

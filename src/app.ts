@@ -7,7 +7,7 @@
  *  - permanent failures (bad data) -> 200 + error saved on the webhook_events row for replay,
  *    otherwise Meta would retry the same broken payload for 7 days
  */
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import type { Adapters } from './adapters/index.js';
 import { env } from './config/env.js';
 import { handleEvent } from './core/inbound.js';
@@ -18,8 +18,9 @@ import { parseWebhook, webhookFields } from './webhook/parse.js';
 import { stripNulChars } from './webhook/sanitize.js';
 import { verifySignature } from './webhook/signature.js';
 
-// Meta may batch up to 1,000 updates in one POST.
-const MAX_BODY = '5mb';
+// Large enough for the chat history Meta sends when the number is connected (coexistence).
+const MAX_BODY = '3mb';
+const LOG_BODY_ABOVE_BYTES = 1024 * 1024;
 
 const TRANSIENT_NODE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE']);
 
@@ -53,6 +54,7 @@ async function receiveWebhook(adapters: Adapters, req: Request, res: Response): 
     res.sendStatus(400);
     return;
   }
+  if (raw.length > LOG_BODY_ABOVE_BYTES) logger.warn({ bytes: raw.length }, 'large webhook request');
 
   if (!verifySignature(raw, req.get('x-hub-signature-256'), env.META_APP_SECRET)) {
     // Logged only (not stored) so unauthenticated traffic cannot fill the DB.
@@ -87,6 +89,19 @@ async function receiveWebhook(adapters: Adapters, req: Request, res: Response): 
   }
 }
 
+/** The sender only gets a status code; the details are in the server log. */
+function onError(err: unknown, req: Request, res: Response, next: NextFunction): void {
+  if (res.headersSent) return next(err);
+  const { status } = err as { status?: unknown };
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    logger.warn({ status, bytes: Number(req.get('content-length')) || undefined }, 'request rejected');
+    res.sendStatus(status);
+    return;
+  }
+  logger.error({ err }, 'request failed');
+  res.sendStatus(500);
+}
+
 export function createApp(adapters: Adapters): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -99,6 +114,7 @@ export function createApp(adapters: Adapters): express.Express {
   app.post('/webhook', express.raw({ type: '*/*', limit: MAX_BODY }), (req, res, next) => {
     receiveWebhook(adapters, req, res).catch(next);
   });
+  app.use(onError);
 
   return app;
 }

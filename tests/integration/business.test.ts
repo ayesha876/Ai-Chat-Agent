@@ -345,7 +345,8 @@ describe('database', () => {
       await client.query('GRANT SELECT ON ALL TABLES IN SCHEMA "test" TO anon');
       expect((await client.query('SELECT 1 FROM "test".messages LIMIT 1')).rowCount).toBe(1);
       await client.query('SET LOCAL ROLE anon');
-      for (const table of ['conversations', 'messages', 'orders', 'event_log', 'webhook_events']) {
+      const tables = await client.query<{ tablename: string }>(`SELECT tablename FROM pg_tables WHERE schemaname = 'test'`);
+      for (const { tablename: table } of tables.rows) {
         expect((await client.query(`SELECT 1 FROM "test".${table} LIMIT 1`)).rowCount).toBe(0);
       }
     } finally {
@@ -380,7 +381,7 @@ describe('database', () => {
     } finally {
       client.release();
     }
-    expect(await runMigrations('test')).toEqual(['007_business_id.sql', '008_chat_memory.sql']);
+    expect(await runMigrations('test')).toEqual(['007_business_id.sql', '008_chat_memory.sql', '009_limits.sql']);
     for (const table of ['conversations', 'messages', 'orders', 'message_costs']) {
       expect(await q(`SELECT business_id FROM "test".${table}`)).toEqual([{ business_id: 'wood' }]);
     }

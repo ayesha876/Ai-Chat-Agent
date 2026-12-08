@@ -137,7 +137,10 @@ const NO_FILTER_NEEDED: Readonly<Record<string, string>> = {
   'messages.lastUnansweredCustomerWamid': ONE_CHAT,
   'messages.applyStatus': ONE_CHAT,
   'messages.hasAiMessage': ONE_CHAT,
-  'eventLog.hasRecentEvent': ONE_CHAT,
+  'eventLog.hasRecentEvent': 'one chat, or the rate limit that both businesses share',
+  'llmUsage.callsToday': ONE_CHAT,
+  'llmUsage.tokensToday': 'the daily token limit is shared by both businesses',
+  'retention.deleteOldText': ALL_CHATS,
   'messageCosts.groupedSince': "Meta's costs are per phone number, shared by both businesses",
   'messageCosts.serviceCountThisMonth': "Meta's free tier is per phone number, shared by both businesses",
   'orders.duePending': ALL_CHATS,
@@ -147,7 +150,7 @@ const NO_FILTER_NEEDED: Readonly<Record<string, string>> = {
 };
 
 describe('repository queries carry business_id', () => {
-  const TABLE_RE = /\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:conversations|messages|event_log|message_costs|orders)\b/;
+  const TABLE_RE = /\b(?:FROM|INTO|UPDATE|JOIN)\s+(?:conversations|messages|event_log|message_costs|orders|llm_usage)\b/;
   const dir = resolve('src/db/repos');
   const functions = readdirSync(dir).flatMap((file) =>
     readFileSync(join(dir, file), 'utf8')

@@ -13,7 +13,7 @@
     "migrate": "tsx src/db/migrate.ts",
     "sim": "tsx simulator/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "npm audit --audit-level=high && vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:coverage": "vitest run --coverage"

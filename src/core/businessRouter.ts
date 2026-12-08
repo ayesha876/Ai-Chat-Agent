@@ -18,6 +18,7 @@ import * as conversations from '../db/repos/conversations.js';
 import type { Conversation } from '../db/repos/conversations.js';
 import { hasRecentEvent, logEvent, logEventSafe } from '../db/repos/eventLog.js';
 import { logger } from '../logger.js';
+import { recordAiUsage } from './aiLimits.js';
 import { llmCostUsd } from './llmCost.js';
 
 export type RoutedBy = 'ad' | 'keyword' | 'classifier' | 'owner';
@@ -84,6 +85,7 @@ async function classifyBusiness(
 ): Promise<Classification['business']> {
   try {
     const { business, usage } = await classifier.classify(texts, env.BRAND_NAME);
+    await recordAiUsage(convo.id, usage);
     await logEventSafe('business_classified', convo.id, {
       business,
       classifier: classifier.name,
@@ -94,6 +96,7 @@ async function classifyBusiness(
   } catch (err) {
     // The fixed question still follows, so a failed check costs the customer nothing.
     logger.error({ err, conversationId: convo.id }, 'business classifier failed');
+    await recordAiUsage(convo.id, null, 1);
     await logEventSafe('business_classifier_failed', convo.id, { error: (err as Error).message });
     return null;
   }

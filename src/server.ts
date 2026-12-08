@@ -7,6 +7,7 @@ import { rules } from './config/rules.js';
 import { drainBackground } from './core/background.js';
 import { loadSystemPrompts } from './core/prompt.js';
 import { startReplyWorker } from './core/replyWorker.js';
+import { startRetention } from './core/retention.js';
 import { startSheetWriter } from './core/sheetWriter.js';
 import { pool } from './db/pool.js';
 import { seedIgnored } from './db/repos/audience.js';
@@ -27,6 +28,8 @@ const app = createApp(adapters);
 const stopReplyWorker = startReplyWorker(adapters);
 // Appends completed orders to the order sheet (orders table = outbox; retried until written).
 const stopSheetWriter = startSheetWriter(adapters);
+// Only the live server deletes old message text, never a developer's computer.
+const stopRetention = env.NODE_ENV === 'production' ? startRetention() : () => undefined;
 
 const server = app.listen(env.PORT, () => {
   logger.info(
@@ -50,6 +53,7 @@ async function shutdown(signal: string): Promise<void> {
   server.close();
   stopReplyWorker(); // jobs not started yet stay in the DB and run after restart
   stopSheetWriter(); // pending orders stay in the DB and are written after restart
+  stopRetention();
   await drainBackground();
   await pool.end();
   process.exit(0);
