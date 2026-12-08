@@ -16,7 +16,7 @@ import * as webhookEvents from './db/repos/webhookEvents.js';
 import { logger } from './logger.js';
 import { parseWebhook, webhookFields } from './webhook/parse.js';
 import { stripNulChars } from './webhook/sanitize.js';
-import { verifySignature } from './webhook/signature.js';
+import { isSignatureHeader, verifySignature } from './webhook/signature.js';
 
 // Large enough for the chat history Meta sends when the number is connected (coexistence).
 const MAX_BODY = '3mb';
@@ -46,6 +46,13 @@ function verifyWebhook(req: Request, res: Response): void {
   }
   logger.warn('webhook verification failed');
   res.sendStatus(403);
+}
+
+/** Unsigned requests are turned away before their body takes up memory. */
+function requireSignatureHeader(req: Request, res: Response, next: NextFunction): void {
+  if (isSignatureHeader(req.get('x-hub-signature-256'))) return next();
+  logger.warn({ ip: req.ip }, 'webhook rejected: no signature');
+  res.sendStatus(401);
 }
 
 async function receiveWebhook(adapters: Adapters, req: Request, res: Response): Promise<void> {
@@ -111,7 +118,7 @@ export function createApp(adapters: Adapters): express.Express {
   });
   app.get('/webhook', verifyWebhook);
   // Raw body is required: the signature is computed over the exact bytes Meta sent.
-  app.post('/webhook', express.raw({ type: '*/*', limit: MAX_BODY }), (req, res, next) => {
+  app.post('/webhook', requireSignatureHeader, express.raw({ type: '*/*', limit: MAX_BODY }), (req, res, next) => {
     receiveWebhook(adapters, req, res).catch(next);
   });
   app.use(onError);

@@ -48,6 +48,9 @@ const server = app.listen(env.PORT, () => {
   );
 });
 
+// Slow uploads must not keep memory and connections busy (Node's default is 5 minutes).
+server.requestTimeout = 30_000;
+
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'shutting down');
   server.close();

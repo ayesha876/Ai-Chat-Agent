@@ -84,7 +84,7 @@ describe('webhook', () => {
 
   it('a large request with a forged signature is rejected and not stored', async () => {
     const [before] = await q<{ n: string }>('SELECT count(*) AS n FROM webhook_events');
-    expect((await postSigned(app, big(2_000_000), 'sha256=deadbeef')).status).toBe(401);
+    expect((await postSigned(app, big(2_000_000), `sha256=${'a'.repeat(64)}`)).status).toBe(401);
     expect((await q<{ n: string }>('SELECT count(*) AS n FROM webhook_events'))[0]).toEqual(before);
   });
 

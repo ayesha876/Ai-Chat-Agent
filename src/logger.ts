@@ -37,6 +37,8 @@ export const loggerOptions: LoggerOptions = {
       '*.META_APP_SECRET',
       '*.DATABASE_URL',
       '*.GEMINI_API_KEY',
+      '*.ANTHROPIC_API_KEY',
+      'headers["x-api-key"]',
       'headers.authorization',
       'headers["x-goog-api-key"]',
     ],

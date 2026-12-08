@@ -11,6 +11,9 @@ export function computeSignature(rawBody: Buffer | string, appSecret: string): s
   return PREFIX + createHmac('sha256', appSecret).update(rawBody).digest('hex');
 }
 
+/** Cheap check before the body is read: could this header be a signature at all? */
+export const isSignatureHeader = (header: string | undefined): boolean => /^sha256=[0-9a-f]{64}$/i.test(header?.trim() ?? '');
+
 export function verifySignature(rawBody: Buffer, header: string | undefined, appSecret: string): boolean {
   if (!header || !header.startsWith(PREFIX)) return false;
   const expected = Buffer.from(computeSignature(rawBody, appSecret), 'utf8');
