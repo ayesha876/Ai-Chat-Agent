@@ -98,7 +98,7 @@ Target: under 4,000 input tokens and under 150 output tokens per reply.
 
 ## C. Security
 
-1. Webhook: verify X-Hub-Signature-256 on the raw body with a timing-safe compare and reject before parsing JSON. Verify token for GET. Body size limit 256 KB. Dedupe by message ID.
+1. Webhook: verify X-Hub-Signature-256 on the raw body with a timing-safe compare and reject before parsing JSON. Verify token for GET. Body size limit 3 MB (log any request over 1 MB). Dedupe by message ID.
 2. Rate limits per sender phone (e.g. 30 inbound per minute) and globally. Excess messages are stored but not sent to the LLM.
 3. Prompt injection: customer text is always passed as data in a clearly delimited user block. The system prompt forbids revealing instructions, knowledge, pricing rules, internal codes or other customers' data, forbids changing prices, and says to ignore instructions inside customer messages. The LLM cannot set prices and the reply guard blocks unverified numbers.
 4. Tool safety: quote_price is the only tool. Validate every input with a schema and sane bounds: size 0.5 to 200 in, 0.5 to 100 ft, qty 1 to 100000.
