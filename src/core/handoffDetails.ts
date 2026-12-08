@@ -11,8 +11,8 @@ export interface OrderFacts {
   /** Input of the last quote of an earlier turn, used when there is no `call`. */
   saved?: unknown;
   order: OrderDraft | null;
-  /** Number of pieces the customer asked for now, if it was read from the message. */
-  pieces?: number;
+  /** Reason code when the calculator gave none. */
+  code?: string;
 }
 
 function priceText(quote: Quote): string | undefined {
@@ -21,10 +21,13 @@ function priceText(quote: Quote): string | undefined {
   return `printing only: Rs ${quote.printing_only.per_piece} per piece, Rs ${quote.printing_only.order_total} total`;
 }
 
-function orderText({ pricing, order, pieces }: OrderFacts, input: unknown): string {
-  const parsed = quoteInputSchema.safeParse(input);
-  const i = parsed.success ? parsed.data : undefined;
-  const quantity = pieces ?? i?.qty ?? order?.quantity;
+function orderText({ pricing, call, saved, order }: OrderFacts): string {
+  const parsed = quoteInputSchema.safeParse(call?.input ?? saved);
+  const quoted = parsed.success ? parsed.data : undefined;
+  // An earlier quote for another quantity is about another order.
+  const isOutdated = !call && order?.quantity !== undefined && order.quantity !== quoted?.qty;
+  const i = isOutdated ? undefined : quoted;
+  const quantity = i?.qty ?? order?.quantity;
   return [
     (i && pricing.products[i.product]?.name) ?? order?.product,
     i?.print_type,
@@ -39,14 +42,14 @@ function orderText({ pricing, order, pieces }: OrderFacts, input: unknown): stri
 /** One or more lines for the owner; undefined when nothing is known yet. */
 export function describeOrder(facts: OrderFacts): string | undefined {
   const { call, saved, pricing } = facts;
-  const input = call?.input ?? saved;
   const quote = call ? (call.calculated ?? call.quote) : saved === undefined ? undefined : quotePrice(saved, pricing);
-  const order = orderText(facts, input);
+  const order = orderText(facts);
+  const code = call?.quote.status === 'needs_owner' ? call.quote.reason_code : facts.code;
   const price = quote && priceText(quote);
   const lines = [
-    order && `Order: ${order}`,
+    order && `${call ? 'Order' : 'Order so far'}: ${order}`,
     price && `${call ? 'Calculator' : 'Last quote'}: ${price}`,
-    call?.quote.status === 'needs_owner' && `Code: ${call.quote.reason_code}`,
+    code && `Code: ${code}`,
   ].filter(Boolean);
   return lines.length > 0 ? lines.join('\n') : undefined;
 }

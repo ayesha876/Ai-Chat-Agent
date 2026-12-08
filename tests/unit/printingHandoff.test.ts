@@ -33,6 +33,15 @@ describe('words that go to the owner', () => {
     ['bad_print', 'You sent a wrong print'],
     ['bad_print', 'Reprint kar dein'],
     ['bad_print', 'غلط پرنٹ آیا ہے'],
+    ['design_charges', 'Design ka kitna charge hai?'],
+    ['design_charges', 'design bhi bana dete hain?'],
+    ['rush_order', 'Emergency hai, aaj tak chahiye'],
+    ['rush_order', 'جلدی چاہئے'],
+    ['delivery', 'Karachi mein delivery hogi?'],
+    ['delivery', 'Do you ship to Quetta?'],
+    ['delivery', 'kab tak milega'],
+    ['delivery', 'ڈلیوری چارجز؟'],
+    ['bad_print', 'print saaf nahi hai'],
   ])('%s: %s', (rule, body) => {
     expect(ruleFor(body)).toBe(rule);
   });
@@ -41,6 +50,13 @@ describe('words that go to the owner', () => {
     '12 SG shirts DTF 10x10 inch kitne ki?',
     'Design mere paas hai, 5 shirts par print karna hai',
     'Kal tak soch ke bataunga',
+    'Urgent nahi hai, aaram se',
+    'It is not urgent',
+    'Kal tak payment kar dunga',
+    'I will send the details by tomorrow',
+    'Aaj tak koi masla nahi aya',
+    'Please make the design bigger',
+    'Print kharab to nahi hoga?',
     'Ali, Lahore, 0300 1234567',
     'Print utar to nahi jayega?',
     'Round neck, black colour',
@@ -77,6 +93,21 @@ describe('more than 20 pieces', () => {
     '1,000 visiting cards',
     '۵۰ عدد مگ',
     '5 shirts aur 30 mugs',
+    '50 shirt chahiye',
+    '50 mug ka rate kya hai',
+    'mugs 100',
+    'shirts: 50 chahiye',
+    'qty 100',
+    'Quantity: 25',
+    '100 x mugs',
+    '2 dozen mugs',
+    '1k stickers',
+    '50 hoodies',
+    '30 items',
+    '50 white round neck polo shirts',
+    'order by 50 shirts',
+    '50 ٹی شرٹس',
+    '21 مگز',
   ])('goes to the owner: %s', (body) => {
     expect(matchBusinessRule([text(body)], printing)).toMatchObject({ rule: 'too_many_pieces' });
   });
@@ -87,13 +118,19 @@ describe('more than 20 pieces', () => {
     '12x24 shirts par',
     'Rs 500 shirts?',
     '1000 per piece kar dein',
+    '700 shirt ki price zyada hai',
+    'shirts 24x24 inch',
+    'shirt 500 mein de dein',
+    'Shirts 12 by 24 inch',
+    '1 dozen mugs',
+    'qty 20',
     '03001234567',
   ])('stays with the AI: %s', (body) => {
     expect(ruleFor(body)).toBeNull();
   });
 
   it('tells the owner how many', () => {
-    expect(matchBusinessRule([text('60 SG shirts')], printing)).toMatchObject({ pieces: 60, reason: expect.stringContaining('60') });
+    expect(matchBusinessRule([text('60 SG shirts')], printing)).toMatchObject({ reason: expect.stringContaining('60') });
   });
 
   it('wood has no such rules', () => {
@@ -160,10 +197,20 @@ describe('what the owner sees', () => {
     expect(details).toContain('double_side');
   });
 
-  it('without a new quote: the last one, with the number of pieces asked for now', () => {
-    const details = describeOrder({ pricing, saved: SHIRTS, order: { product: 'SG shirt, black' }, pieces: 60 });
-    expect(details).toContain('60 pieces');
-    expect(details).toContain('Last quote');
+  it('without a new quote: the last one', () => {
+    const details = describeOrder({ pricing, saved: SHIRTS, order: { product: 'SG shirt, black', quantity: 20 } });
+    expect(details).toContain('Order so far: SG shirt | dtf | 10x10 in | 20 pieces');
+    expect(details).toContain('Last quote: SG shirt');
+  });
+
+  it('never mixes an old quote with a new order', () => {
+    const details = describeOrder({ pricing, saved: { product: 'mug_china', print_type: 'sublimation', qty: 10 }, order: { product: 'shirts', quantity: 50 } });
+    expect(details?.split('\n')[0]).toBe('Order so far: shirts | 50 pieces');
+    expect(details).toContain('Last quote: China mug');
+  });
+
+  it('the reason code of a fixed rule', () => {
+    expect(describeOrder({ pricing, order: null, code: 'delivery' })).toBe('Code: delivery');
   });
 
   it('without any quote: what is known of the order, or nothing', () => {

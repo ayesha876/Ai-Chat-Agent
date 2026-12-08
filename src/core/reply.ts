@@ -42,7 +42,7 @@ import { llmCostUsd } from './llmCost.js';
 import { toChatTurns } from './history.js';
 import { beginSend } from './inflight.js';
 import { type ReplyLanguage, detectLanguage } from './language.js';
-import { type BusinessRuleMatch, type TurnMessage, matchBusinessRule } from './businessHandoff.js';
+import { TOO_MANY_PIECES, type TurnMessage, matchBusinessRule } from './businessHandoff.js';
 import { describeOrder } from './handoffDetails.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
@@ -51,7 +51,7 @@ import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
 import { notifyWindowClosed } from './ownerNotices.js';
 import { knowledgeText, systemPrompt } from './prompt.js';
 import { type QuoteSession, chatNotes, createQuoteSession } from './quoteSession.js';
-import { matchHandoffRule } from './ruleEngine.js';
+import { type RuleMatch, matchHandoffRule } from './ruleEngine.js';
 import { MAX_UNSUMMARIZED, refreshSummary } from './summary.js';
 import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
@@ -301,7 +301,7 @@ async function deliver(
 }
 
 /** Order details for the alert of a fixed rule. The alert is sent without them if they cannot be read. */
-async function savedOrderDetails(convo: Conversation, pieces?: number): Promise<string | undefined> {
+async function savedOrderDetails(convo: Conversation, code: string): Promise<string | undefined> {
   const pricing = convo.businessId && pricingOf[convo.businessId];
   if (!convo.businessId || !pricing) return undefined;
   const hours = rules.order.draft_expiry_hours;
@@ -310,18 +310,26 @@ async function savedOrderDetails(convo: Conversation, pieces?: number): Promise<
       conversations.getQuotes(convo.id, convo.businessId, hours),
       conversations.getOrderDraft(convo.id, hours),
     ]);
-    return describeOrder({ pricing, saved: saved.at(-1), order: order as OrderDraft | null, pieces });
+    return describeOrder({ pricing, saved: saved.at(-1), order: order as OrderDraft | null, code });
   } catch (err) {
     logger.error({ err, conversationId: convo.id }, 'order details for the handoff alert failed');
     return undefined;
   }
 }
 
+/** The customer wants more than was quoted: a later "yes" must not confirm the smaller quote. */
+async function forgetQuotes(convo: Conversation): Promise<void> {
+  if (!convo.businessId) return;
+  await conversations
+    .setQuotes(convo.id, convo.businessId, null)
+    .catch((err: unknown) => logger.error({ err, conversationId: convo.id }, 'could not clear the old quotes'));
+}
+
 /** A handoff rule matched: canned holding reply in the customer's script (no LLM), then the owner. */
 async function replyByRule(
   adapters: Adapters,
   convo: Conversation,
-  match: BusinessRuleMatch,
+  match: RuleMatch,
   turnTexts: readonly string[],
   replyToWamid: string,
   startedAt: number,
@@ -340,7 +348,8 @@ async function replyByRule(
   } else if (await isOwnerHandling(convo.id)) {
     return 'dropped';
   }
-  await handOff(adapters, convo, `rule:${match.rule}`, match.reason, lastCustomerText, await savedOrderDetails(convo, match.pieces));
+  await handOff(adapters, convo, `rule:${match.rule}`, match.reason, lastCustomerText, await savedOrderDetails(convo, match.rule));
+  if (match.rule === TOO_MANY_PIECES) await forgetQuotes(convo);
   return 'handed_off';
 }
 
@@ -386,7 +395,7 @@ async function routeOrAnswer(
   hint: BusinessId | null | undefined,
   opts: ReplyOptions,
 ): Promise<{ convo: Conversation; businessId: BusinessId } | { outcome: ReplyOutcome }> {
-  const byRule = async (convo: Conversation, match: BusinessRuleMatch) => ({
+  const byRule = async (convo: Conversation, match: RuleMatch) => ({
     outcome: await replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts),
   });
   const byKeyword = await routeByKeywords(adapters, current, t.texts);

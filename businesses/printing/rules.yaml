@@ -67,6 +67,12 @@ handoff:
         - design price
         - design ke paise
         - design ke charges
+        - design ke kitne
+        - design ka charge
+        - design ka kitna
+        - design ka rate
+        - design ki price
+        - design ki fee
         - design banwana
         - design banwani
         - design bana do
@@ -74,12 +80,15 @@ handoff:
         - design bana den
         - design bana dain
         - design bana denge
+        - design bana dete
         - design bana sakte
-        - make a design
-        - make the design
-        - make my design
-        - create a design
-        - design for me
+        - design bhi bana
+        - make a design for
+        - you make a design
+        - you make designs
+        - you make the design
+        - you make my design
+        - create a design for
         - ڈیزائن چارجز
         - ڈیزائن کے چارجز
         - ڈیزائن کے پیسے
@@ -91,11 +100,16 @@ handoff:
         - urgent
         - urgently
         - asap
+        - emergency
         - deadline
         - rush order
-        - same day
-        - by tomorrow
-        - by today
+        - same day delivery
+        - same day printing
+        - next day delivery
+        - it by tomorrow
+        - them by tomorrow
+        - it by today
+        - them by today
         - need it today
         - need it tomorrow
         - need them today
@@ -105,22 +119,64 @@ handoff:
         - aaj chahiye
         - aaj hi chahiye
         - kal chahiye
-        - kal tak
-        - aaj tak
-        - parso tak
-        - parson tak
+        - kal tak chahiye
+        - kal tak chahye
+        - kal tak mil
+        - kal tak milega
+        - kal tak milegi
+        - kal tak milenge
+        - kal tak ready
+        - kal tak tayyar
+        - kal tak ho
+        - kal tak bana
+        - kal tak dein
+        - kal tak de
+        - aaj tak chahiye
+        - aaj tak chahye
+        - aaj tak mil
+        - aaj tak milega
+        - aaj tak milegi
+        - aaj tak milenge
+        - parso tak chahiye
+        - parso tak chahye
+        - parso tak mil
+        - parso tak milega
+        - parso tak milegi
+        - parso tak milenge
+        - parso tak ready
+        - parso tak tayyar
+        - parso tak ho
+        - parso tak bana
+        - parso tak dein
+        - parso tak de
+        - parson tak chahiye
+        - parson tak chahye
+        - parson tak mil
+        - parson tak milega
+        - parson tak milegi
+        - parson tak milenge
+        - parson tak ready
+        - parson tak tayyar
+        - parson tak ho
+        - parson tak bana
+        - parson tak dein
+        - parson tak de
         - ارجنٹ
         - جلدی چاہیے
-        - کل تک
+        - جلدی چاہئے
+        - جلدی چاہئیے
+        - کل تک چاہیے
+        - کل تک چاہئے
+        - کل تک مل
         - آج ہی چاہیے
+        - آج ہی چاہئے
       unless:
-        - soch
-        - batata
-        - batati
-        - bataunga
-        - bataungi
-        - bata dunga
-        - bata dungi
+        - urgent nahi
+        - urgent nahin
+        - not urgent
+        - ارجنٹ نہیں
+        - send it by tomorrow
+        - send them by tomorrow
     - name: delivery
       reason: Asks about delivery areas, charges or time
       phrases:
@@ -136,6 +192,7 @@ handoff:
         - delivery kitni
         - delivery kab
         - delivery hoti
+        - delivery hogi
         - delivery ho
         - delivery karte
         - delivery available
@@ -146,11 +203,26 @@ handoff:
         - you deliver
         - deliver to
         - deliver in
+        - you ship
+        - ship to
         - shipping
         - courier charges
+        - courier se
+        - bhej denge
+        - bhej dein ge
         - kitne din
         - kitna time
-        - kab tak
+        - time kitna
+        - kitna waqt
+        - kab tak mil
+        - kab tak milega
+        - kab tak milegi
+        - kab tak milenge
+        - kab tak ready
+        - kab tak tayyar
+        - kab tak ho
+        - kab tak deliver
+        - kab tak bhej
         - kab milega
         - kab milegi
         - kab milenge
@@ -158,13 +230,21 @@ handoff:
         - how long will it take
         - how long does it take
         - ڈیلیوری چارجز
+        - ڈلیوری چارجز
         - ڈیلیوری کے
+        - ڈلیوری کے
         - ڈیلیوری کتنے
         - ڈیلیوری کب
+        - ڈیلیوری ہو
+        - ڈلیوری ہو
+        - ڈیلیوری ہوگی
+        - ڈلیوری ہوگی
         - ڈیلیور کرتے
+        - ڈلیور کرتے
         - ڈیلیور کر
         - کتنے دن
-        - کب تک
+        - کب تک مل
+        - کب تک ملے
         - کب ملے گا
     - name: bad_print
       reason: Reprint, or a bad or wrong print
@@ -180,13 +260,23 @@ handoff:
         - print ghalat
         - kharab print
         - print kharab
+        - quality kharab
         - dobara print
         - print utar gaya
         - print utar gayi
         - print utar raha
         - print faded
         - print is faded
+        - print fade ho gaya
+        - colour fade ho gaya
+        - color fade ho gaya
         - print is blurry
+        - print blurry
+        - print dhundla
+        - print saaf nahi
+        - print theek nahi
+        - print acha nahi
+        - print achi nahi
         - spelling mistake
         - spelling galat
         - spelling ghalat
@@ -196,3 +286,7 @@ handoff:
         - پرنٹ خراب
         - دوبارہ پرنٹ
         - پرنٹ اتر گیا
+      unless:
+        - kharab nahi
+        - kharab to nahi
+        - kharab tou nahi

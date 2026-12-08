@@ -176,6 +176,7 @@ describe('chats that go to the owner', () => {
     expect(llm.inputs).toHaveLength(0);
     expect(await convo(waId)).toMatchObject({ mode: 'human', modeReason: `rule:${rule}` });
     expect(alerts).toEqual([expect.stringContaining(alert)]);
+    expect(alerts[0]).toContain(`Code: ${rule}`);
   });
 
   it.each(['image', 'video', 'document', 'audio'] as const)('%s: the owner gets it with the last quote', async (kind) => {
@@ -204,6 +205,15 @@ describe('chats that go to the owner', () => {
     expect(alerts).toHaveLength(1);
     for (const part of parts) expect(alerts[0]).toContain(part);
   });
+});
+
+it('after a handoff for too many pieces, "yes" cannot confirm the earlier, smaller quote', async () => {
+  const waId = nextNumber();
+  await says(waId, '12 SG shirts DTF 10x10 inch kitne ki hongi', { quote: SHIRTS, reply: 'Total Rs 15000.' });
+  await says(waId, 'acha 50 shirts kar dein');
+  expect(alerts[0]).toContain('More than 20 pieces: 50');
+  expect(alerts[0]).toContain('Last quote: SG shirt');
+  expect(await savedQuotes(waId)).toBeNull();
 });
 
 describe('normal chats do not alert the owner', () => {
