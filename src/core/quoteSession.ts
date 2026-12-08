@@ -7,9 +7,9 @@
  */
 import type { LlmTool } from '../adapters/llm/types.js';
 import type { Pricing } from '../pricing/config.js';
-import { type Quote, type QuoteOk, quoteInputSchema, quotePrice } from '../pricing/engine.js';
+import { type Quote, type QuoteOk, quoteInputSchema } from '../pricing/engine.js';
 import { checkReplyPrices } from '../pricing/guard.js';
-import { type QuoteCall, type QuoteTool, createQuoteTool } from '../pricing/tool.js';
+import { type QuoteCall, type QuoteTool, createQuoteTool, quoteWithinLimit } from '../pricing/tool.js';
 import type { AgentDecision } from './agentOutput.js';
 import { type OrderDraft, fromModelOrder } from './orderExtraction.js';
 
@@ -47,8 +47,8 @@ export interface QuoteSession {
   calls(): readonly QuoteCall[];
 }
 
-const recalculate = (saved: readonly unknown[], pricing: Pricing): OkCall[] =>
-  saved.map((input) => ({ input, quote: quotePrice(input, pricing) })).filter(isOk);
+const recalculate = (saved: readonly unknown[], pricing: Pricing, maxPieces = Infinity): OkCall[] =>
+  saved.map((input) => quoteWithinLimit(input, pricing, maxPieces)).filter(isOk);
 
 /** The same quote twice counts once. */
 function distinct(calls: readonly OkCall[]): OkCall[] {
@@ -79,6 +79,8 @@ export interface CustomerTurn {
   /** Every order detail was already known before this turn, so the customer can be confirming now. */
   detailsKnown: boolean;
   customerText: string;
+  /** More pieces than this go to the owner, without a price. */
+  maxPieces?: number;
 }
 
 /** A message of only these words confirms the order as it is; anything else may change it. */
@@ -104,10 +106,11 @@ export function createQuoteSession(
   pricing: Pricing,
   knowledge: string,
   saved: readonly unknown[],
-  { detailsKnown, customerText }: CustomerTurn,
+  { detailsKnown, customerText, maxPieces = Infinity }: CustomerTurn,
 ): QuoteSession {
-  const earlier = recalculate(saved, pricing);
-  let tool: QuoteTool = createQuoteTool(pricing);
+  const earlier = recalculate(saved, pricing, maxPieces);
+  let tool: QuoteTool = createQuoteTool(pricing, maxPieces);
+  const tooMany = (d: AgentDecision) => (fromModelOrder(d.order).quantity ?? 0) > maxPieces;
   const usedNow = () => tool.calls().length > 0;
   const active = (): OkCall[] => (usedNow() ? tool.calls().filter(isOk) : earlier);
   const allowed = (): Quote[] => (usedNow() ? tool.calls().map((c) => c.quote) : earlier.map((c) => c.quote));
@@ -118,7 +121,7 @@ export function createQuoteSession(
 
   function check(decision: AgentDecision): string[] {
     // Handoffs are checked in outcome(): their fixed holding reply needs no second attempt.
-    if (decision.action === 'handoff' || lastQuote()?.status === 'needs_owner') return [];
+    if (decision.action === 'handoff' || lastQuote()?.status === 'needs_owner' || tooMany(decision)) return [];
     if (decision.action === 'order_complete' && !detailsKnown) {
       return ['the customer has not confirmed yet: repeat the full order with its total, ask them to confirm, and use action "reply"'];
     }
@@ -145,7 +148,7 @@ export function createQuoteSession(
 
   return {
     newAttempt() {
-      tool = createQuoteTool(pricing);
+      tool = createQuoteTool(pricing, maxPieces);
       const current = tool;
       return { tool: { definition: current.definition, run: current.run }, check };
     },
@@ -156,6 +159,10 @@ export function createQuoteSession(
       if (quote?.status === 'needs_owner') {
         const handoffReason = [decision.handoffReason, quote.reason_text].filter(Boolean).join(': ');
         return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: mayUseOwnWords(decision.reply), quotes: null };
+      }
+      if (tooMany(decision)) {
+        const handoffReason = [decision.handoffReason, `More than ${maxPieces} pieces.`].filter(Boolean).join(': ');
+        return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: false, quotes: null };
       }
       const [only] = active();
       if (decision.action === 'order_complete' && only) {

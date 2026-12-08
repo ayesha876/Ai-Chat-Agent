@@ -4,6 +4,8 @@ export interface HandoffAlert {
   phone: string;
   source: string;
   reason: string;
+  /** What the customer wants to order, as far as it is known. */
+  details?: string;
   summary: string;
 }
 

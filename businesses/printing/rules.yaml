@@ -46,3 +46,153 @@ routing:
 order:
   # Fields an order needs before it counts as complete (from prompt.md; no address).
   required_fields: [name, phone, city, product, quantity]
+
+# What goes to the owner before the AI sees it, on top of the shared handoff rules in /rules.yaml:
+# the customer gets the short holding reply, the owner gets an alert.
+handoff:
+  # More pieces than this of one product: no price, the owner takes over (decided by the owner).
+  max_pieces: 20
+  # WhatsApp message types: photos and designs, videos, files, voice notes.
+  media: [image, video, document, audio]
+  # Same format as in /rules.yaml: whole words, any case; "unless" words stop the rule.
+  rules:
+    - name: design_charges
+      reason: Asks about design work or its charges
+      phrases:
+        - design charges
+        - design charge
+        - designing charges
+        - design fee
+        - design cost
+        - design price
+        - design ke paise
+        - design ke charges
+        - design banwana
+        - design banwani
+        - design bana do
+        - design bana dein
+        - design bana den
+        - design bana dain
+        - design bana denge
+        - design bana sakte
+        - make a design
+        - make the design
+        - make my design
+        - create a design
+        - design for me
+        - ڈیزائن چارجز
+        - ڈیزائن کے چارجز
+        - ڈیزائن کے پیسے
+        - ڈیزائن بنا دیں
+        - ڈیزائن بنوانا
+    - name: rush_order
+      reason: Urgent order or a deadline
+      phrases:
+        - urgent
+        - urgently
+        - asap
+        - deadline
+        - rush order
+        - same day
+        - by tomorrow
+        - by today
+        - need it today
+        - need it tomorrow
+        - need them today
+        - need them tomorrow
+        - jaldi chahiye
+        - jaldi chahye
+        - aaj chahiye
+        - aaj hi chahiye
+        - kal chahiye
+        - kal tak
+        - aaj tak
+        - parso tak
+        - parson tak
+        - ارجنٹ
+        - جلدی چاہیے
+        - کل تک
+        - آج ہی چاہیے
+      unless:
+        - soch
+        - batata
+        - batati
+        - bataunga
+        - bataungi
+        - bata dunga
+        - bata dungi
+    - name: delivery
+      reason: Asks about delivery areas, charges or time
+      phrases:
+        - delivery charges
+        - delivery charge
+        - delivery fee
+        - delivery cost
+        - delivery time
+        - free delivery
+        - delivery free
+        - home delivery
+        - delivery kitne
+        - delivery kitni
+        - delivery kab
+        - delivery hoti
+        - delivery ho
+        - delivery karte
+        - delivery available
+        - deliver karte
+        - deliver kar
+        - deliver hota
+        - deliver ho
+        - you deliver
+        - deliver to
+        - deliver in
+        - shipping
+        - courier charges
+        - kitne din
+        - kitna time
+        - kab tak
+        - kab milega
+        - kab milegi
+        - kab milenge
+        - how many days
+        - how long will it take
+        - how long does it take
+        - ڈیلیوری چارجز
+        - ڈیلیوری کے
+        - ڈیلیوری کتنے
+        - ڈیلیوری کب
+        - ڈیلیور کرتے
+        - ڈیلیور کر
+        - کتنے دن
+        - کب تک
+        - کب ملے گا
+    - name: bad_print
+      reason: Reprint, or a bad or wrong print
+      phrases:
+        - reprint
+        - re print
+        - misprint
+        - wrong print
+        - bad print
+        - galat print
+        - ghalat print
+        - print galat
+        - print ghalat
+        - kharab print
+        - print kharab
+        - dobara print
+        - print utar gaya
+        - print utar gayi
+        - print utar raha
+        - print faded
+        - print is faded
+        - print is blurry
+        - spelling mistake
+        - spelling galat
+        - spelling ghalat
+        - غلط پرنٹ
+        - پرنٹ غلط
+        - خراب پرنٹ
+        - پرنٹ خراب
+        - دوبارہ پرنٹ
+        - پرنٹ اتر گیا

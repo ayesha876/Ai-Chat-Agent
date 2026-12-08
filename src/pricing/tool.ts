@@ -4,7 +4,7 @@
  * the prompt cache stays valid.
  */
 import type { Pricing, Product } from './config.js';
-import { type Quote, quotePrice } from './engine.js';
+import { type Quote, quoteInputSchema, quotePrice } from './engine.js';
 
 /** Words for print_type; the engine decides which product accepts which. */
 const PRINT_TYPES = ['dtf', 'sublimation', 'uv', 'laser', 'metal_laser', 'uv_laser'] as const;
@@ -38,7 +38,10 @@ export interface QuoteToolDefinition {
 
 export interface QuoteCall {
   input: unknown;
+  /** What the AI was told. */
   quote: Quote;
+  /** The engine's own answer when the piece limit hid it from the AI: for the owner only. */
+  calculated?: Quote;
 }
 
 export interface QuoteTool {
@@ -87,16 +90,24 @@ function withoutNulls(input: unknown): unknown {
   return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null));
 }
 
+/** The engine's answer, unless the order is above the owner's piece limit. */
+export function quoteWithinLimit(input: unknown, pricing: Pricing, maxPieces: number): QuoteCall {
+  const quote = quotePrice(input, pricing);
+  const parsed = quoteInputSchema.safeParse(input);
+  if (quote.status === 'rejected' || !parsed.success || (parsed.data.qty ?? 0) <= maxPieces) return { input, quote };
+  const limited: Quote = { status: 'needs_owner', reason_code: 'too_many_pieces', reason_text: `More than ${maxPieces} pieces.` };
+  return { input, quote: limited, calculated: quote };
+}
+
 /** Create one per customer turn: it collects that turn's quotes. */
-export function createQuoteTool(pricing: Pricing): QuoteTool {
+export function createQuoteTool(pricing: Pricing, maxPieces = Infinity): QuoteTool {
   let calls: readonly QuoteCall[] = [];
   return {
     definition: buildDefinition(pricing),
     run(raw) {
-      const input = withoutNulls(raw);
-      const quote = quotePrice(input, pricing);
-      calls = [...calls, { input, quote }];
-      return JSON.stringify(quote);
+      const call = quoteWithinLimit(withoutNulls(raw), pricing, maxPieces);
+      calls = [...calls, call];
+      return JSON.stringify(call.quote);
     },
     calls: () => calls,
   };

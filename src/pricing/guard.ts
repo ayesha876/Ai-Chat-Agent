@@ -61,7 +61,7 @@ const NOT_PRICES: readonly RegExp[] = [
 const SMALLEST_BARE_PRICE = 100;
 
 /** Normal letters and digits (no fullwidth or styled ones), without WhatsApp formatting or invisible characters that could split "Rs" from its number. */
-const toPlainText = (text: string): string =>
+export const toPlainText = (text: string): string =>
   text
     .normalize('NFKC')
     .replace(/[*_~`­​-‏‪-‮⁠-⁩﻿]/g, '')

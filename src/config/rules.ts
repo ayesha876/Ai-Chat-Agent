@@ -17,6 +17,18 @@ function isTimeZone(tz: string): boolean {
 }
 
 /** LLM price for one model, in USD per million tokens. */
+/** Also used by businesses/<id>/rules.yaml. */
+export const handoffRulesSchema = z
+  .array(
+    z.object({
+      name: z.string().regex(/^[a-z][a-z0-9_]*$/, 'lowercase name like refund or human_request'),
+      reason: z.string().trim().min(1),
+      phrases: z.array(z.string().trim().min(2)).min(1),
+      unless: z.array(z.string().trim().min(2)).optional(),
+    }),
+  )
+  .refine((r) => new Set(r.map((x) => x.name)).size === r.length, 'rule names must be unique');
+
 const llmRateSchema = z.object({
   input: z.number().nonnegative(),
   output: z.number().nonnegative(),
@@ -60,16 +72,7 @@ const rulesSchema = z.object({
     }),
   }),
   handoff_rules: z.object({
-    rules: z
-      .array(
-        z.object({
-          name: z.string().regex(/^[a-z][a-z0-9_]*$/, 'lowercase name like refund or human_request'),
-          reason: z.string().trim().min(1),
-          phrases: z.array(z.string().trim().min(2)).min(1),
-          unless: z.array(z.string().trim().min(2)).optional(),
-        }),
-      )
-      .refine((r) => new Set(r.map((x) => x.name)).size === r.length, 'rule names must be unique'),
+    rules: handoffRulesSchema,
     holding_replies: z.object({
       english: z.string(),
       roman_urdu: z.string(),

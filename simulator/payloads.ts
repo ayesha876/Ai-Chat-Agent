@@ -10,7 +10,7 @@ export interface BusinessIds {
   businessNumber: string; // display_phone_number, digits only
 }
 
-export type MediaKind = 'audio' | 'image' | 'video';
+export type MediaKind = 'audio' | 'image' | 'video' | 'document';
 
 export interface ReferralInput {
   source_url: string;
@@ -109,6 +109,7 @@ const MIME: Record<MediaKind, string> = {
   audio: 'audio/ogg; codecs=opus',
   image: 'image/jpeg',
   video: 'video/mp4',
+  document: 'application/pdf',
 };
 
 /** Incoming voice note / audio / image / video. */

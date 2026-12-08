@@ -57,12 +57,14 @@ export async function handOff(
   reason: string,
   detail: string,
   lastCustomerText: string,
+  orderDetails?: string,
 ): Promise<boolean> {
   const alert: HandoffAlert = {
     customerName: convo.customerName ?? undefined,
     phone: convo.waId,
     source: convo.entrySource,
     reason: detail,
+    ...(orderDetails && { details: orderDetails }),
     summary: lastCustomerText,
   };
   let switched: boolean;

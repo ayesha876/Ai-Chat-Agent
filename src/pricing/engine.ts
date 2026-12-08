@@ -61,7 +61,9 @@ export type OwnerReason =
   | 'size_too_large'
   | 'custom_size'
   | 'size_unit_unconfirmed'
-  | 'price_unconfirmed';
+  | 'price_unconfirmed'
+  /** Set by the limit in pricing/tool.ts, never by this engine. */
+  | 'too_many_pieces';
 export type RejectReason = 'invalid_input' | 'unknown_product' | 'print_type_not_available' | 'wrong_unit';
 
 export interface QuoteOk {

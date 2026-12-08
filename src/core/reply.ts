@@ -20,7 +20,7 @@
 import type { Adapters } from '../adapters/index.js';
 import { GraphApiError } from '../adapters/messaging/graphClient.js';
 import type { BusinessId } from '../business/ids.js';
-import { requiredFields } from '../business/registry.js';
+import { businesses, requiredFields } from '../business/registry.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -42,14 +42,16 @@ import { llmCostUsd } from './llmCost.js';
 import { toChatTurns } from './history.js';
 import { beginSend } from './inflight.js';
 import { type ReplyLanguage, detectLanguage } from './language.js';
+import { type BusinessRuleMatch, type TurnMessage, matchBusinessRule } from './businessHandoff.js';
+import { describeOrder } from './handoffDetails.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
-import { missingFields, withPhoneFallback } from './orderExtraction.js';
+import { type OrderDraft, fromModelOrder, mergeDrafts, missingFields, withPhoneFallback } from './orderExtraction.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
 import { notifyWindowClosed } from './ownerNotices.js';
 import { knowledgeText, systemPrompt } from './prompt.js';
 import { type QuoteSession, chatNotes, createQuoteSession } from './quoteSession.js';
-import { type RuleMatch, matchHandoffRule } from './ruleEngine.js';
+import { matchHandoffRule } from './ruleEngine.js';
 import { MAX_UNSUMMARIZED, refreshSummary } from './summary.js';
 import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
 
@@ -103,6 +105,7 @@ async function applyAction(
   plan: OrderPlan,
   saved: boolean,
   turnTexts: readonly string[],
+  orderDetails?: string,
 ): Promise<void> {
   if (saved) {
     await notifyOrder(adapters, convo, plan);
@@ -115,7 +118,7 @@ async function applyAction(
   }
   if (d.action === 'handoff') {
     await safeLog('ai_handoff', convo.id, { reason: d.handoffReason });
-    await handOff(adapters, convo, 'ai_handoff', d.handoffReason ?? 'unspecified', turnTexts.at(-1) ?? '');
+    await handOff(adapters, convo, 'ai_handoff', d.handoffReason ?? 'unspecified', turnTexts.at(-1) ?? '', orderDetails);
   }
 }
 
@@ -297,11 +300,28 @@ async function deliver(
   }
 }
 
+/** Order details for the alert of a fixed rule. The alert is sent without them if they cannot be read. */
+async function savedOrderDetails(convo: Conversation, pieces?: number): Promise<string | undefined> {
+  const pricing = convo.businessId && pricingOf[convo.businessId];
+  if (!convo.businessId || !pricing) return undefined;
+  const hours = rules.order.draft_expiry_hours;
+  try {
+    const [saved, order] = await Promise.all([
+      conversations.getQuotes(convo.id, convo.businessId, hours),
+      conversations.getOrderDraft(convo.id, hours),
+    ]);
+    return describeOrder({ pricing, saved: saved.at(-1), order: order as OrderDraft | null, pieces });
+  } catch (err) {
+    logger.error({ err, conversationId: convo.id }, 'order details for the handoff alert failed');
+    return undefined;
+  }
+}
+
 /** A handoff rule matched: canned holding reply in the customer's script (no LLM), then the owner. */
 async function replyByRule(
   adapters: Adapters,
   convo: Conversation,
-  match: RuleMatch,
+  match: BusinessRuleMatch,
   turnTexts: readonly string[],
   replyToWamid: string,
   startedAt: number,
@@ -320,12 +340,15 @@ async function replyByRule(
   } else if (await isOwnerHandling(convo.id)) {
     return 'dropped';
   }
-  await handOff(adapters, convo, `rule:${match.rule}`, match.reason, lastCustomerText);
+  await handOff(adapters, convo, `rule:${match.rule}`, match.reason, lastCustomerText, await savedOrderDetails(convo, match.pieces));
   return 'handed_off';
 }
 
 interface Turn {
   texts: readonly string[];
+  messages: readonly TurnMessage[];
+  /** The customer's older messages. */
+  earlierTexts: readonly string[];
   replyToWamid: string;
   startedAt: number;
 }
@@ -363,7 +386,7 @@ async function routeOrAnswer(
   hint: BusinessId | null | undefined,
   opts: ReplyOptions,
 ): Promise<{ convo: Conversation; businessId: BusinessId } | { outcome: ReplyOutcome }> {
-  const byRule = async (convo: Conversation, match: RuleMatch) => ({
+  const byRule = async (convo: Conversation, match: BusinessRuleMatch) => ({
     outcome: await replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts),
   });
   const byKeyword = await routeByKeywords(adapters, current, t.texts);
@@ -372,7 +395,10 @@ async function routeOrAnswer(
 
   const convo = await routeByClassifier(adapters, byKeyword, t.texts, hint);
   if (!convo.businessId) return { outcome: await askBusiness(adapters, convo, t, opts) };
-  if (isAiEnabled(convo)) return { convo, businessId: convo.businessId };
+  if (isAiEnabled(convo)) {
+    const own = matchBusinessRule(t.messages, businesses[convo.businessId].handoff, t.earlierTexts);
+    return own ? byRule(convo, own) : { convo, businessId: convo.businessId };
+  }
   const language = detectLanguage(t.texts);
   return byRule(convo, { rule: `${convo.businessId}_ai_off`, reason: `New ${convo.businessId} enquiry`, phrase: '', language });
 }
@@ -390,14 +416,20 @@ async function loadQuoteSession(
   convo: Conversation,
   businessId: BusinessId,
   customerText: string,
-): Promise<{ session?: QuoteSession; notes?: string }> {
+): Promise<{ session?: QuoteSession; notes?: string; details?: (d?: AgentDecision) => string | undefined }> {
   const pricing = pricingOf[businessId];
   if (!pricing) return {};
   const hours = rules.order.draft_expiry_hours;
   const [saved, order] = await Promise.all([conversations.getQuotes(convo.id, businessId, hours), conversations.getOrderDraft(convo.id, hours)]);
   const detailsKnown = missingFields(withPhoneFallback(order ?? {}, convo.waId), requiredFields(businessId)).length === 0;
+  const maxPieces = businesses[businessId].handoff?.maxPieces;
+  const session = createQuoteSession(pricing, knowledgeText(businessId), saved, { detailsKnown, customerText, maxPieces });
   return {
-    session: createQuoteSession(pricing, knowledgeText(businessId), saved, { detailsKnown, customerText }),
+    session,
+    details: (d) => {
+      const known = mergeDrafts(order as OrderDraft | null, fromModelOrder(d?.order));
+      return describeOrder({ pricing, call: session.calls().at(-1), saved: saved.at(-1), order: known });
+    },
     notes: chatNotes({ order, saved, pricing, summary: convo.summary }),
   };
 }
@@ -418,7 +450,8 @@ export async function replyToCustomer(
   }
 
   let rows = await recentMessages(current);
-  const turnTexts = toChatTurns(currentTurn(rows).turn).map((t) => t.text);
+  const turnRows = currentTurn(rows).turn;
+  const turnTexts = toChatTurns(turnRows).map((t) => t.text);
   const lastCustomerText = turnTexts.at(-1) ?? '';
   if (await blockedNumber(current, replyToWamid, 'before_llm')) return 'dropped';
   const screened = await screenTurn(adapters.classifier, current, turnTexts);
@@ -426,7 +459,9 @@ export async function replyToCustomer(
   if (await skipIfNoReplyNeeded(adapters, conversationId, rows, replyToWamid)) return 'no_reply';
   // Late turns (after resume, "ai <number>", auto-return): no LLM call if Meta would reject the reply anyway.
   if (await windowClosed(adapters, conversationId, replyToWamid, 'before_llm', lastCustomerText)) return 'window_closed';
-  const turn: Turn = { texts: turnTexts, replyToWamid, startedAt };
+  const turnMessages = turnRows.map((m) => ({ type: m.type, text: m.body ?? '' }));
+  const earlierTexts = rows.filter((m) => m.sender === 'customer' && !turnRows.includes(m)).map((m) => m.body ?? '');
+  const turn: Turn = { texts: turnTexts, messages: turnMessages, earlierTexts, replyToWamid, startedAt };
   const routed = await routeOrAnswer(adapters, current, turn, screened.business, opts);
   if ('outcome' in routed) return routed.outcome;
   const { convo, businessId } = routed;
@@ -435,13 +470,13 @@ export async function replyToCustomer(
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = toChatTurns(rows);
-  const { session, notes } = await loadQuoteSession(convo, businessId, turnTexts.join('\n'));
+  const { session, notes, details } = await loadQuoteSession(convo, businessId, turnTexts.join('\n'));
   const input = { systemPrompt: systemPrompt(businessId), history, ...(notes && { notes }) };
   const result = await decide(adapters.llm, input, session?.newAttempt);
   if (!result.ok) {
     const costUsd = result.usage && llmCostUsd(result.usage, rules.cost.llm_rates);
     await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures, usage: result.usage, costUsd });
-    await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText);
+    await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText, details?.());
     return 'handed_off';
   }
   if (result.failures.length) await safeLog('llm_retry', conversationId, { replyToWamid, failures: result.failures });
@@ -468,7 +503,7 @@ export async function replyToCustomer(
     if (await heldByPause(conversationId, replyToWamid, 'before_handoff')) return 'paused';
     if (await isOwnerHandling(conversationId)) return 'dropped';
     await safeLog('ai_handoff', conversationId, { reason: decision.handoffReason, aiReply: decision.reply });
-    await handOff(adapters, convo, 'ai_handoff', decision.handoffReason ?? 'unspecified', lastCustomerText);
+    await handOff(adapters, convo, 'ai_handoff', decision.handoffReason ?? 'unspecified', lastCustomerText, details?.(decision));
     return 'handed_off';
   }
   // Worked out BEFORE sending, saved in the same transaction as the sent message (Phase 6).
@@ -485,7 +520,7 @@ export async function replyToCustomer(
     opts,
   );
   if ('outcome' in sent) return sent.outcome;
-  await applyAction(adapters, convo, decision, plan, sent.stored, turnTexts);
+  await applyAction(adapters, convo, decision, plan, sent.stored, turnTexts, details?.(decision));
   if (session && !isHandoff) await refreshSummary(adapters, conversationId);
   return isHandoff ? 'handed_off' : 'sent';
 }

@@ -35,6 +35,7 @@ export function formatHandoffAlert(alert: HandoffAlert): string {
   return [
     `Chat aap ke paas: ${who}`,
     `Wajah: ${alert.reason}`,
+    ...(alert.details ? [alert.details] : []),
     `Source: ${alert.source}`,
     `Summary: ${alert.summary}`,
   ].join('\n');

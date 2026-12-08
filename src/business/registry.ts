@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { handoffRulesSchema } from '../config/rules.js';
 import { BUSINESS_IDS, type BusinessId } from './ids.js';
 
 const keywords = z.array(z.string().trim().min(2)).max(200);
@@ -23,11 +24,24 @@ const businessRulesSchema = z.strictObject({
   order: z.strictObject({
     required_fields: z.array(z.enum(['name', 'phone', 'city', 'address', 'quantity', 'product'])).min(1),
   }),
+  handoff: z
+    .strictObject({
+      max_pieces: z.number().int().positive(),
+      media: z.array(z.enum(['image', 'video', 'document', 'audio'])),
+      rules: handoffRulesSchema,
+    })
+    .optional(),
 });
 
 const adsSchema = z.strictObject({
   ad_ids: z.array(z.string().regex(/^\d{5,30}$/, 'an ad ID: digits only, in quotes')).max(1000),
 });
+
+export interface BusinessHandoff {
+  maxPieces: number;
+  media: readonly ('image' | 'video' | 'document' | 'audio')[];
+  rules: z.infer<typeof handoffRulesSchema>;
+}
 
 export interface Business {
   id: BusinessId;
@@ -35,6 +49,8 @@ export interface Business {
   aiEnabled: boolean;
   routing: { usesProductCodes: boolean; strongKeywords: readonly string[]; weakKeywords: readonly string[] };
   requiredFields: z.infer<typeof businessRulesSchema>['order']['required_fields'];
+  /** Handoff rules on top of the shared ones; null = none. */
+  handoff: BusinessHandoff | null;
   adIds: ReadonlySet<string>;
   promptPath: string;
   knowledgePath: string;
@@ -82,6 +98,7 @@ function loadBusiness(root: string, id: BusinessId): Business {
       weakKeywords: cfg.routing.weak_keywords,
     },
     requiredFields: cfg.order.required_fields,
+    handoff: cfg.handoff ? { maxPieces: cfg.handoff.max_pieces, media: cfg.handoff.media, rules: cfg.handoff.rules } : null,
     adIds: new Set(ads.ad_ids),
     promptPath,
     knowledgePath,

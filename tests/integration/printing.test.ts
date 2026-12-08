@@ -4,6 +4,7 @@
  */
 import type { Express } from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { formatHandoffAlert } from '../../src/adapters/alerts/whatsapp.js';
 import { type Adapters, createAdapters } from '../../src/adapters/index.js';
 import type { ChatTurn, Completion, CompletionInput, LLMProvider } from '../../src/adapters/llm/types.js';
 import { createApp } from '../../src/app.js';
@@ -78,7 +79,7 @@ beforeAll(async () => {
     alerts: {
       ...base.alerts,
       sendText: async (text: string) => void alerts.push(text),
-      sendHandoffAlert: async (a) => void alerts.push(`HANDOFF ${a.reason}`),
+      sendHandoffAlert: async (a) => void alerts.push(`HANDOFF ${formatHandoffAlert(a)}`),
     },
   };
   app = createApp(adapters);
@@ -158,6 +159,64 @@ describe('printing chats', () => {
     await says(waId, 'K-12 kitne ka hai?');
     expect(llm.inputs.at(-1)).not.toHaveProperty('tool');
     expect(llm.inputs.at(-1)).not.toHaveProperty('notes');
+  });
+});
+
+describe('chats that go to the owner', () => {
+  it.each([
+    ['too_many_pieces', '21 SG shirts DTF 10x10 inch kitne ki hongi?', '21 pieces'],
+    ['design_charges', 'Shirt ke design charges kya hain?', 'design'],
+    ['rush_order', 'Mugs urgent chahiye hain mujhe', 'Urgent'],
+    ['delivery', 'Mugs ki delivery charges kya hain?', 'delivery'],
+    ['bad_print', 'Shirt ka print kharab hai', 'print'],
+  ])('%s: no AI call, holding reply, one alert', async (rule, body, alert) => {
+    const waId = nextNumber();
+    expect(await says(waId, body)).toBe(HOLD.roman_urdu);
+    expect(repliesTo(waId)).toHaveLength(1);
+    expect(llm.inputs).toHaveLength(0);
+    expect(await convo(waId)).toMatchObject({ mode: 'human', modeReason: `rule:${rule}` });
+    expect(alerts).toEqual([expect.stringContaining(alert)]);
+  });
+
+  it.each(['image', 'video', 'document', 'audio'] as const)('%s: the owner gets it with the last quote', async (kind) => {
+    const waId = nextNumber();
+    await says(waId, '12 SG shirts DTF 10x10 inch kitne ki hongi', { quote: SHIRTS, reply: 'Total Rs 15000.' });
+    llm.inputs = [];
+    await postSigned(app, P.customerMedia(ids, { from: waId, name: 'Test', kind }));
+    await settle(adapters);
+    expect(repliesTo(waId).at(-1)).toBe(HOLD.roman_urdu);
+    expect(llm.inputs).toHaveLength(0);
+    expect(await convo(waId)).toMatchObject({ mode: 'human', modeReason: 'rule:media' });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain('SG shirt | dtf | 10x10 in | 12 pieces');
+    expect(alerts[0]).toContain('Rs 15000');
+  });
+
+  it.each([
+    ['above 20 pieces, found by the calculator', { ...SHIRTS, qty: 24 }, ['24 pieces', 'Rs 30000', 'too_many_pieces']],
+    ['both sides', { product: 'pvc_card', print_type: 'uv', sides: 2, qty: 5 }, ['2 sides', 'double_side']],
+    ['bottle', { product: 'bottle', print_type: 'uv', qty: 10 }, ['printing only: Rs 100 per piece', 'price_unconfirmed']],
+    ['custom shield', { product: 'acrylic_shield_2x4', width: 3, height: 5, qty: 1 }, ['custom_size']],
+  ])('no price from the calculator (%s): the alert says what is known', async (_name, quote, parts) => {
+    const waId = nextNumber();
+    expect(await says(waId, 'printing wali shirt ya mug ka rate chahiye', { quote, reply: 'Ji' })).toBe(HOLD.roman_urdu);
+    expect((await convo(waId)).mode).toBe('human');
+    expect(alerts).toHaveLength(1);
+    for (const part of parts) expect(alerts[0]).toContain(part);
+  });
+});
+
+describe('normal chats do not alert the owner', () => {
+  it.each([
+    ['20 pieces are fine', ['20 SG shirts DTF 10x10 inch kitne ki?'], { quote: { ...SHIRTS, qty: 20 }, reply: 'Total Rs 25000.' }],
+    ['a product question', ['Mugs par kaun si printing hoti hai?', 'Acha, inner mug'], { reply: 'Sublimation hoti hai.' }],
+    ['has a design, will answer tomorrow', ['Shirt ka design mere paas hai', 'Kal tak soch ke bataunga'], { reply: 'Theek hai.' }],
+  ])('%s', async (_name, turns, step) => {
+    const waId = nextNumber();
+    for (const body of turns) expect(await says(waId, body, step)).toBe(step.reply);
+    expect(llm.inputs).toHaveLength(turns.length);
+    expect((await convo(waId)).mode).toBe('ai');
+    expect(alerts).toEqual([]);
   });
 });
 
