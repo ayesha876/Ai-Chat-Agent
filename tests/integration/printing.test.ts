@@ -164,7 +164,7 @@ describe('printing chats', () => {
 
 describe('chats that go to the owner', () => {
   it.each([
-    ['too_many_pieces', '21 SG shirts DTF 10x10 inch kitne ki hongi?', '21 pieces'],
+    ['too_many_pieces', '21 SG shirts DTF 10x10 inch kitne ki hongi?', 'More than 20 pieces: 21'],
     ['design_charges', 'Shirt ke design charges kya hain?', 'design'],
     ['rush_order', 'Mugs urgent chahiye hain mujhe', 'Urgent'],
     ['delivery', 'Mugs ki delivery charges kya hain?', 'delivery'],
