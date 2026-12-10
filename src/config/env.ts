@@ -21,6 +21,8 @@ const envSchema = z
 
     /** Replaces [BRAND] in prompts/sales_agent.md at load time. */
     BRAND_NAME: z.string().trim().min(1).default('Test Store'),
+    /** Business name shown on the public /privacy and /data-deletion pages. */
+    PRIVACY_BUSINESS_NAME: z.string().trim().min(1).max(100).default('[Business Name]'),
 
     MESSAGING_PROVIDER: z.enum(['simulator', 'meta_test', 'meta_live']).default('simulator'),
     LLM_PROVIDER: z.enum(['mock', 'free', 'claude']).default('mock'),

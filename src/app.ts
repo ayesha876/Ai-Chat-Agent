@@ -13,6 +13,7 @@ import { env } from './config/env.js';
 import { handleEvent } from './core/inbound.js';
 import { logEvent } from './db/repos/eventLog.js';
 import * as webhookEvents from './db/repos/webhookEvents.js';
+import { registerLegalPages } from './legal/pages.js';
 import { logger } from './logger.js';
 import { parseWebhook, webhookFields } from './webhook/parse.js';
 import { stripNulChars } from './webhook/sanitize.js';
@@ -94,6 +95,7 @@ export function createApp(adapters: Adapters): express.Express {
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
+  registerLegalPages(app, env.PRIVACY_BUSINESS_NAME);
   app.get('/webhook', verifyWebhook);
   // Raw body is required: the signature is computed over the exact bytes Meta sent.
   app.post('/webhook', express.raw({ type: '*/*', limit: MAX_BODY }), (req, res, next) => {
