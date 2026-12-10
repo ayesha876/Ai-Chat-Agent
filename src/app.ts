@@ -16,6 +16,7 @@ import * as webhookEvents from './db/repos/webhookEvents.js';
 import { registerLegalPages } from './legal/pages.js';
 import { logger } from './logger.js';
 import { parseWebhook, webhookFields } from './webhook/parse.js';
+import { describeWebhook } from './webhook/requestLog.js';
 import { stripNulChars } from './webhook/sanitize.js';
 import { verifySignature } from './webhook/signature.js';
 
@@ -50,6 +51,11 @@ function verifyWebhook(req: Request, res: Response): void {
 
 async function receiveWebhook(adapters: Adapters, req: Request, res: Response): Promise<void> {
   const raw = req.body;
+  // One line per request, before any check, to show whether Meta is calling at all.
+  logger.info(
+    { bytes: Buffer.isBuffer(raw) ? raw.length : 0, signed: Boolean(req.get('x-hub-signature-256')) },
+    'webhook POST received',
+  );
   if (!Buffer.isBuffer(raw)) {
     res.sendStatus(400);
     return;
@@ -69,6 +75,7 @@ async function receiveWebhook(adapters: Adapters, req: Request, res: Response): 
     res.sendStatus(400);
     return;
   }
+  logger.info(describeWebhook(payload), 'webhook signature ok');
 
   // If this insert fails the DB is unavailable: let it throw -> 500 -> Meta retries.
   const eventId = await webhookEvents.recordValid(webhookFields(payload), payload);
