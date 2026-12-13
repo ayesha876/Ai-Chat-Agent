@@ -88,6 +88,14 @@ describe('prompt and history', () => {
     ]);
   });
 
+  it('the AI sees a misspelled product code the way the catalogue writes it; the stored message stays', async () => {
+    const waId = nextCustomer();
+    await customerSays(waId, 'p o9 tray ki price?');
+    expect((llm.inputs.at(-1) as CompletionInput).history.at(-1)?.text).toBe('P-09 tray ki price?');
+    const stored = await q<{ body: string }>("SELECT m.body FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.wa_id = $1 AND m.sender = 'customer'", [waId]);
+    expect(stored[0]?.body).toBe('p o9 tray ki price?');
+  });
+
   it('sends only the last 20 messages, oldest first', async () => {
     const waId = nextCustomer();
     await customerSays(waId, 'msg 0');

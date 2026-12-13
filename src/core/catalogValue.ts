@@ -38,6 +38,29 @@ export function readCatalog(knowledge: string): Catalog {
   return catalog;
 }
 
+/**
+ * A code as customers type it: "p o9", "P09", "p9", "p1o". With a space and no zero only P counts and
+ * never before a quantity or size word, because "k 2 piece" and "d 2" are normal Roman Urdu.
+ */
+const TYPED_CODE_RE = new RegExp(
+  [
+    String.raw`\b(?<joined>[PKD])-?(?<a>[O0]?[1-9]|[1-9][\dO])\b`,
+    String.raw`\b(?<spaced>[PKD])(?:\s+-?\s*|-\s+)(?<b>[O0][1-9])\b(?!\s*(?:pieces?|pcs?)\b)`,
+    String.raw`\b(?<p>P)\s+(?<c>[1-9][\dO]?)\b(?!\s*(?:pieces?|pcs?|baje|x|×)(?![a-z]))`,
+  ].join('|'),
+  'gi',
+);
+
+/** Product codes written as in the catalogue ("p o9" -> "P-09"), so the AI does not have to guess. */
+export function standardCodes(text: string, catalog: Catalog): string {
+  return text.replace(TYPED_CODE_RE, (typed: string, ...rest: unknown[]) => {
+    const g = rest.at(-1) as Record<string, string | undefined>;
+    const letter = (g.joined ?? g.spaced ?? g.p ?? '').toUpperCase();
+    const digits = (g.a ?? g.b ?? g.c ?? '').replace(/o/gi, '0');
+    return catalog.has(codeOf(letter, digits)) ? `${letter}-${String(Number(digits)).padStart(2, '0')}` : typed;
+  });
+}
+
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentions = (text: string, size: string) =>
   new RegExp(String.raw`(?<![\p{L}\d.])${escapeRe(size)}(?![\p{L}\d]|\.\d)`, 'u').test(text);

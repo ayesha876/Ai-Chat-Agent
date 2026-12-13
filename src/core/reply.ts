@@ -42,6 +42,7 @@ import { type AiLimit, aiLimitReached, recordAiUsage } from './aiLimits.js';
 import { replyGate, screenTurn } from './audience.js';
 import { isAiEnabled, routeByClassifier, routeByKeywords } from './businessRouter.js';
 import type { AgentDecision } from './agentOutput.js';
+import { readCatalog, standardCodes } from './catalogValue.js';
 import { matchChatRule } from './chatRules.js';
 import { humanDelayMs } from './delay.js';
 import { llmCostUsd } from './llmCost.js';
@@ -432,6 +433,13 @@ function recentMessages(convo: Conversation): Promise<HistoryMessage[]> {
     : messages.recentForConversation(id, rules.agent.history_messages, pool, businessId);
 }
 
+/** Customer messages with the product codes spelled as in the catalogue; only for a business that uses codes. */
+function withStandardCodes(history: readonly ChatTurn[], businessId: BusinessId): ChatTurn[] {
+  if (!businesses[businessId].routing.usesProductCodes) return [...history];
+  const catalog = readCatalog(knowledgeText(businessId));
+  return history.map((t) => (t.sender === 'customer' ? { ...t, text: standardCodes(t.text, catalog) } : t));
+}
+
 /** Price calculator and saved notes of the chat; nothing for a business without a calculator. */
 async function loadQuoteSession(
   convo: Conversation,
@@ -579,7 +587,7 @@ export async function replyToCustomer(
   if (businessId !== current.businessId) rows = await recentMessages(convo);
 
   await showTyping(adapters, conversationId, replyToWamid);
-  const history = toChatTurns(rows);
+  const history = withStandardCodes(toChatTurns(rows), businessId);
   const bulkTurn: BulkTurn = {
     texts: turnTexts,
     saved: (await conversations.getOrderDraft(conversationId, rules.order.draft_expiry_hours)) as OrderDraft | null,

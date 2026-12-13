@@ -87,6 +87,7 @@ const WOOD_CHATS: Chat[] = [
   { id: 'A1', lang: 'Roman Urdu', topic: 'owner takes over, goes quiet, AI returns and continues', turns: ['P-10 tray ka price?', '#owner Ji 12x18 1800 ka hai, poora SET 8060 ka. Main thori dair mein aata hoon.', 'Acha COD hai? Aur Multan kitne din?', '#auto-return'] },
   // ---- Real catalog (The Crafted Wood): code lookups; an unknown code must hand off ----
   { id: 'C1', lang: 'Roman Urdu', topic: 'P-09 sizes + prices (2100/2200/2400/2600, SET 9300)', turns: ['P-09 ki price kya hai?'] },
+  { id: 'C6', lang: 'Roman Urdu', topic: 'P-09 typed as "p o9" (18x18: 2100, total 4200 + delivery separate), order noted, not confirmed', turns: ['p o9 tray 18x18 kitne ki hai?', '2 chahiye. Ali, 0333 7654321, Lahore, House 21, Street 4, Johar Town', 'hn'] },
   { id: 'C2', lang: 'English', topic: 'K-12 price (12x18x3: 6000)', turns: ['How much is K-12?'] },
   { id: 'C3', lang: 'Roman Urdu', topic: 'D-15 easel set (E-01..E-04: 190/260/330/390, SET 1140)', turns: ['D-15 easel stand ke sizes aur price bata dein'] },
   { id: 'C4', lang: 'Roman Urdu', topic: 'SET price: P-14 full set (4000)', turns: ['P-14 crate ka poora SET kitne ka hai?'] },
