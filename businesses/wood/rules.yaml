@@ -1,7 +1,7 @@
 # Rules for the wood business only. Shared rules (handoff, debounce, admin, cost...) are in /rules.yaml.
 
 # Store name that replaces [BRAND] in prompt.md. Empty = BRAND_NAME from .env.
-brand_name:
+brand_name: The Crafted Wood
 
 # false = the AI does not answer this business's chats: holding reply, then the owner.
 ai_enabled: true

@@ -143,8 +143,18 @@ function wrongTotals(text: string, quotes: readonly Quote[]): number[] {
   return stated.filter((v) => perPiece.has(v) && !orderTotals.has(v));
 }
 
-function offersDiscount(text: string): boolean {
-  return PERCENT_RE.test(text) || HALF_PRICE_RE.test(text) || OFFER_RE.test(text.replace(REFUSAL_RE, ' '));
+/** "50% advance" or "advance 50%". */
+const ADVANCE_RE = /(?<![\d.,])(\d{1,3})\s*%\s*advance\b|\badvance\s+(\d{1,3})\s*%/giu;
+const advancePercent = (m: readonly (string | undefined)[]) => Number(m[1] ?? m[2]);
+
+/** The reply without the advance that the knowledge asks for; any other percentage stays in. */
+function withoutAdvance(text: string, knowledge: string): string {
+  const known = new Set([...toPlainText(knowledge).matchAll(ADVANCE_RE)].map(advancePercent));
+  return text.replace(ADVANCE_RE, (...m: string[]) => (known.has(advancePercent(m)) ? 'advance' : (m[0] ?? '')));
+}
+
+function offersDiscount(text: string, knowledge: string): boolean {
+  return PERCENT_RE.test(withoutAdvance(text, knowledge)) || HALF_PRICE_RE.test(text) || OFFER_RE.test(text.replace(REFUSAL_RE, ' '));
 }
 
 /** Returns what is wrong with the prices in this reply; empty = it may be sent. */
@@ -157,7 +167,7 @@ export function checkReplyPrices(reply: string, quotes: readonly Quote[], knowle
   const inWords = loneCurrency || IN_WORDS_RE.test(text) || WORD_PRICE_RE.test(text);
   const problems = [
     ...(inWords ? ['an amount is written in words: use digits'] : []),
-    ...(offersDiscount(text) ? ['a percentage, discount or free extra is not allowed'] : []),
+    ...(offersDiscount(text, knowledge) ? ['a percentage, discount or free extra is not allowed'] : []),
     ...(/[^\P{Nd}0-9]/u.test(text) ? ['write numbers in normal digits'] : []),
     ...wrongTotals(text, quotes).map((v) => `${v} is the price per piece, not the order total`),
   ];

@@ -18,9 +18,9 @@ function configWith(file: string, change: (text: string) => string): string {
 
 describe('business registry', () => {
   it('loads both businesses from businesses/', () => {
-    expect(businesses.wood).toMatchObject({ brandName: 'Test Store', aiEnabled: true });
+    expect(businesses.wood).toMatchObject({ brandName: 'The Crafted Wood', aiEnabled: true });
     expect(businesses.wood.requiredFields).toEqual(['name', 'phone', 'city', 'address', 'quantity']);
-    expect(businesses.printing).toMatchObject({ brandName: 'Printing Services', aiEnabled: true });
+    expect(businesses.printing).toMatchObject({ brandName: 'Mubarra Traders', aiEnabled: true });
   });
 
   it('refuses an invalid config and names the file and field', () => {

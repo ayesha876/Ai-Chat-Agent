@@ -1,7 +1,7 @@
 # Rules for the printing business only. Shared rules (handoff, debounce, admin, cost...) are in /rules.yaml.
 
 # Store name that replaces [BRAND] in prompt.md.
-brand_name: Printing Services
+brand_name: Mubarra Traders
 
 # false = the AI does not answer this business's chats: holding reply, then the owner.
 # Turned on by the owner on 2026-12-13 for the live test chats on Meta's test number.

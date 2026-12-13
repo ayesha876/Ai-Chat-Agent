@@ -65,7 +65,7 @@ describe('daily summary', () => {
       `${WOOD}: 10 chats, 2 orders, 3 pieces`,
       'Aap ke paas: 3 (30%): discount 2, ai_handoff 1',
       'AI: 4 replies, 6 calls, 8400 tokens (1400 per call), cache 75%, $0.012',
-      'Printing Services: 4 chats, 0 orders, 0 pieces',
+      'Mubarra Traders: 4 chats, 0 orders, 0 pieces',
       'AI: 2 replies, 2 calls, 1100 tokens (550 per call), cache 10% (kam hai, 60% hona chahiye), $0.000',
       expect.stringMatching(/^WhatsApp: 30 messages, 2 billable, /),
     ]);

@@ -27,7 +27,7 @@ describe('formatOrderAlert', () => {
   it('a printing order: everything the owner needs', () => {
     expect(formatOrderAlert(order())).toBe(
       [
-        'Naya order #12 (Printing Services)',
+        'Naya order #12 (Mubarra Traders)',
         'Customer: Sana Tariq, 923337654321',
         'WhatsApp chat: 923001112223',
         'Product: SG shirt, black',

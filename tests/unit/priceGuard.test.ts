@@ -189,3 +189,16 @@ describe('a partial price must be named as such', () => {
     expect(problems('Total Rs 15000', [PLAIN, SHIRTS])).toEqual([]);
   });
 });
+
+describe('the advance is the only percentage that may be said', () => {
+  const knowledge = '- 50% advance payment is required on every order.';
+  it.each(['50% advance ke baad order confirm hoga.', 'It is confirmed after the 50% advance payment.', 'Advance 50% hai.', '*50 %* advance'])('allowed: %s', (reply) => {
+    expect(checkReplyPrices(reply, [], knowledge)).toEqual([]);
+  });
+  it.each(['30% advance chalega', '50% discount, advance baad mein', '50% off', '50% advance, aur 10% kam kar denge', '150% advance'])('refused: %s', (reply) => {
+    expect(checkReplyPrices(reply, [], knowledge).length).toBeGreaterThan(0);
+  });
+  it('refused when the knowledge has no advance', () => {
+    expect(checkReplyPrices('50% advance', [], '').length).toBeGreaterThan(0);
+  });
+});

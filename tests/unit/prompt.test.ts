@@ -41,13 +41,13 @@ describe('buildSystemPrompt', () => {
     expect(built.startsWith(head)).toBe(true);
   });
 
-  it('defaults the brand to BRAND_NAME ("Test Store" when not set)', () => {
-    expect(buildSystemPrompt('wood')).toContain('sales assistant for Test Store.');
+  it('uses the brand_name of the business from rules.yaml', () => {
+    expect(buildSystemPrompt('wood')).toContain('sales assistant for The Crafted Wood.');
   });
 
   it('builds the printing prompt from its own files only', () => {
     const built = buildSystemPrompt('printing');
-    expect(built).toContain('sales assistant for Printing Services.');
+    expect(built).toContain('sales assistant for Mubarra Traders.');
     expect(built).toContain('# PRINTING SERVICES: KNOWLEDGE');
     expect(built).not.toContain('[loaded from');
     expect(built).not.toContain('P-09');

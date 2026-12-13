@@ -1,13 +1,17 @@
 # PRINTING SERVICES: KNOWLEDGE
 
-Source: owner data, 5 Dec 2026. Prices are NOT in this file. Every price comes only from the quote_price tool. Never calculate or guess a price yourself.
+Source: owner data, 5 Dec 2026, business info 13 Dec 2026. Prices are NOT in this file. Every price comes only from the quote_price tool. Never calculate or guess a price yourself.
 
 ## BUSINESS INFO
-- Business name, location, contact, timings: [TO FILL]
-- Turnaround / delivery time: [TO FILL]
-- Delivery areas and charges: [TO FILL]
+- Business name: Mubarra Traders
+- Location, contact, timings: [TO FILL]
+- Turnaround: every printing product is printed and delivered in 2 to 3 days.
+- Delivery: all over Pakistan, by PostEx or TCS courier. Customer questions about delivery still go to the owner.
+- Delivery charges: [TO FILL]
+- Design file: ask for it in PDF format, with the size and quantity. The team then confirms the design.
 - Design charges, rush charges: [TO FILL]
-- Advance payment and payment methods: [TO FILL]
+- 50% advance payment is required on every printing order. Never work out the advance in rupees.
+- Payment methods and account details: [TO FILL]
 - Price validity: [TO FILL]
 - Complaint, refund, reprint policy: [TO FILL]
 

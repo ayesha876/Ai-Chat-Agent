@@ -77,7 +77,7 @@ describe('prompt and history', () => {
     await customerSays(waId, 'Lahore delivery kitne din?');
 
     const last = llm.inputs.at(-1) as CompletionInput;
-    expect(last.systemPrompt).toContain('sales assistant for Test Store.');
+    expect(last.systemPrompt).toContain('sales assistant for The Crafted Wood.');
     // The full built prompt (whatever catalog businesses/wood/knowledge.md holds) reaches the LLM.
     expect(last.systemPrompt).toBe(systemPrompt('wood'));
     expect(last.history.map((t) => [t.sender, t.text])).toEqual([
