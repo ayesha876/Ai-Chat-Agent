@@ -87,6 +87,7 @@ export interface CustomerTurn {
 const CONFIRMING_WORDS = new Set(
   (
     'yes yeah yep ok okay confirm confirmed it the order please pls done sure fine good correct right thanks thank you ' +
+    'yess yup ya oder sab sb hy hn hnn hnji hanji haanji jii kardo kardein kardain ' +
     'ji jee g haan han haa theek thik hai sahi kar kr karo karein dein den do dain krdo krdein bilkul acha accha shukriya bhai final ' +
     'جی ہاں ٹھیک ہے کر دیں کنفرم آرڈر بالکل شکریہ صحیح'
   ).split(' '),

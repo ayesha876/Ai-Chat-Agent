@@ -170,7 +170,7 @@ describe('order complete', () => {
     expect(outcome?.ordered).toBeUndefined();
   });
 
-  it.each(['ok confirm, lekin size 24x24 kar dein', 'confirm, sublimation mein', 'ٹھیک ہے ۱۵ کر دیں', 'ok confirm but caps instead', 'haan, polo wali kar dein'])(
+  it.each(['ok confirm, lekin size 24x24 kar dein', 'confirm, sublimation mein', 'ٹھیک ہے ۱۵ کر دیں', 'ok confirm but caps instead', 'haan, polo wali kar dein', 'Hn lekin 15 kar do', 'hn nahi', 'nhi'])(
     'needs a new quote when the confirming message may change the order: %s',
     async (text) => {
       const { llm, result } = await turn([{ out: done }, { calls: [SHIRTS], out: done }], [SHIRTS], true, text);
@@ -179,7 +179,7 @@ describe('order complete', () => {
     },
   );
 
-  it.each(['Yes, confirm it', 'Ji confirm', 'haan theek hai, order kar dein', 'جی ٹھیک ہے', '👍'])(
+  it.each(['Yes, confirm it', 'Ji confirm', 'haan theek hai, order kar dein', 'جی ٹھیک ہے', '👍', 'Hn', 'hanji', 'yup', 'Oder confirm kardo', 'sab theek hy'])(
     'a plain yes needs no new quote: %s',
     async (text) => {
       expect((await turn([{ out: done }], [SHIRTS], true, text)).result).toMatchObject({ ok: true, attempts: 1 });
