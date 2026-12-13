@@ -28,6 +28,9 @@ export function detectEntrySource(referral: Referral | undefined): EntrySource {
   return 'meta_ad';
 }
 
+/** Pre-filled text of a TikTok link, such as "Hi TikTok K-12". */
+export const mentionsTikTok = (text: string | null | undefined): boolean => /\btik\s?tok\b|ٹک\s?ٹاک/i.test(text ?? '');
+
 /** Only Click-to-WhatsApp *ads* open a free entry point window (not post referrals). */
 export function opensFreeWindow(referral: Referral | undefined): boolean {
   return referral?.source_type === 'ad';

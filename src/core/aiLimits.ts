@@ -11,6 +11,7 @@ import * as llmUsage from '../db/repos/llmUsage.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
 import * as messageCosts from '../db/repos/messageCosts.js';
 import { logger } from '../logger.js';
+import { llmCostUsd } from './llmCost.js';
 
 const WARN_PERCENT = 80;
 
@@ -23,9 +24,15 @@ export interface AiLimit {
 export async function recordAiUsage(conversationId: number, usage: LLMUsage | null, failedCalls = 0): Promise<void> {
   const calls = (usage ? (usage.calls ?? 1) : 0) + failedCalls;
   if (calls === 0) return;
-  const tokens = usage ? usage.inputTokens + usage.outputTokens : 0;
+  const row = {
+    calls,
+    inputTokens: usage?.inputTokens ?? 0,
+    outputTokens: usage?.outputTokens ?? 0,
+    cachedTokens: usage?.cachedTokens ?? 0,
+    costUsd: (usage && llmCostUsd(usage, rules.cost.llm_rates)) ?? 0,
+  };
   await llmUsage
-    .record(conversationId, calls, tokens)
+    .record(conversationId, row)
     .catch((err: unknown) => logger.error({ err, conversationId }, 'could not save the AI usage'));
 }
 

@@ -1,3 +1,9 @@
 # Facebook / Instagram ad IDs of the wood business (Ads Manager, "Ad ID" column, digits only, in quotes).
 # A customer who clicks one of these ads goes straight to this business.
 ad_ids: []
+
+# Optional: what an ad shows, so the AI knows what "price?" is about. The ad must also be in ad_ids.
+#   "120000000000001":
+#     product: P-09
+#     offer: only if the ad really has an offer
+ad_details: {}

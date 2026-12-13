@@ -1,4 +1,4 @@
-/** Completed orders: the outbox the sheet writer drains, and the figures for admin commands. */
+/** Completed orders: the outbox of the owner alerts and the sheet writer, and the figures for admin commands. */
 import type { BusinessId } from '../../business/ids.js';
 import type { EntrySource } from '../../core/entrySource.js';
 import type { OrderDraft } from '../../core/orderExtraction.js';
@@ -143,6 +143,43 @@ export async function recordFailure(
     [id, error.slice(0, 1000), nextAttemptAt, maxAttempts],
   );
   return rows[0]?.sheet_status ?? 'failed';
+}
+
+export interface OrderToAlert
+  extends Pick<
+    Order,
+    | 'id' | 'conversationId' | 'name' | 'phone' | 'city' | 'address' | 'product' | 'quantity'
+    | 'printType' | 'printSize' | 'quotedTotal' | 'source'
+  > {
+  businessId: BusinessId | null;
+  /** WhatsApp number of the chat (the order's phone number can be another one). */
+  chatNumber: string;
+}
+
+/**
+ * Takes the oldest order whose owner alert is due and schedules the next try (30s, 1m, 2m ... 32m),
+ * so two servers never send the same alert at once. markAlerted() ends the tries.
+ */
+export async function claimDueAlert(now: Date, db: Db = pool): Promise<OrderToAlert | null> {
+  const { rows } = await db.query<Row & { business_id: BusinessId | null; wa_id: string }>(
+    `UPDATE orders o
+        SET alert_attempts = o.alert_attempts + 1,
+            next_alert_at = $1::timestamptz + interval '30 seconds' * power(2, LEAST(o.alert_attempts, 6))
+       FROM conversations c
+      WHERE c.id = o.conversation_id
+        AND o.id = (SELECT id FROM orders
+                     WHERE owner_alerted_at IS NULL AND next_alert_at <= $1
+                     ORDER BY id LIMIT 1
+                       FOR UPDATE SKIP LOCKED)
+      RETURNING o.*, c.wa_id`,
+    [now],
+  );
+  const row = rows[0];
+  return row ? { ...toOrder(row), businessId: row.business_id, chatNumber: row.wa_id } : null;
+}
+
+export async function markAlerted(id: number, db: Db = pool): Promise<void> {
+  await db.query('UPDATE orders SET owner_alerted_at = now() WHERE id = $1', [id]);
 }
 
 export interface OrderCount {

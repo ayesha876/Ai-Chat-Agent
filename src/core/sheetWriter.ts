@@ -1,5 +1,7 @@
 /**
  * Sheet writer (Phase 6): appends pending orders (the `orders` outbox) to the order sheet.
+ *  - Without a sheet (SHEETS_PROVIDER=database) nothing runs: the orders stay in the database, pending,
+ *    so a sheet connected later gets all of them.
  *  - Oldest first, one at a time, so the sheet keeps order and a slow sheet never blocks replies.
  *  - An order already in the sheet (crash between "appended" and "marked written") is not
  *    appended again: the sheet is checked by order id first.
@@ -7,7 +9,7 @@
  *    and the owner gets the full order details, so it is never lost silently.
  */
 import type { Adapters } from '../adapters/index.js';
-import type { OrderRow } from '../adapters/sheets/types.js';
+import type { OrderRow, SheetsProvider } from '../adapters/sheets/types.js';
 import { rules } from '../config/rules.js';
 import { logEventSafe } from '../db/repos/eventLog.js';
 import * as ordersRepo from '../db/repos/orders.js';
@@ -84,10 +86,10 @@ async function giveUpOrRetry(adapters: Adapters, o: Order, error: string, next: 
 }
 
 /** Writes one order. Returns true if it is now in the sheet. Never throws. */
-async function writeOne(adapters: Adapters, o: Order, now: Date): Promise<boolean> {
+async function writeOne(adapters: Adapters, sheets: SheetsProvider, o: Order, now: Date): Promise<boolean> {
   try {
-    const already = await adapters.sheets.hasOrder(o.id);
-    if (!already) await adapters.sheets.appendOrder(toSheetRow(o));
+    const already = await sheets.hasOrder(o.id);
+    if (!already) await sheets.appendOrder(toSheetRow(o));
     await ordersRepo.markWritten(o.id);
     await logEventSafe('order_written', o.conversationId, { orderId: o.id, alreadyInSheet: already });
     return true;
@@ -112,9 +114,11 @@ async function writeOne(adapters: Adapters, o: Order, now: Date): Promise<boolea
 
 /** Writes every due pending order. Returns how many reached the sheet. Tests pass `now`. */
 export async function writePendingOrders(adapters: Adapters, now: Date = new Date()): Promise<number> {
+  const { sheets } = adapters;
+  if (!sheets) return 0;
   let written = 0;
   for (const o of await ordersRepo.duePending(now, BATCH)) {
-    if (await writeOne(adapters, o, now)) written++;
+    if (await writeOne(adapters, sheets, o, now)) written++;
   }
   return written;
 }

@@ -31,3 +31,51 @@ routing:
 order:
   # Fields an order needs before it counts as complete.
   required_fields: [name, phone, city, address, quantity]
+  # A bigger order is saved, and then the chat goes to the owner. Counted from the catalogue prices.
+  high_value_pkr: 15000
+  # Cities with a delivery time in knowledge.md. For another city the order alert says so.
+  delivery_cities: [Lahore, Karachi]
+
+# What goes to the owner before the AI sees it, on top of the shared handoff rules in /rules.yaml.
+handoff:
+  # This many pieces or more in one order (all items together): the bot collects the details
+  # without a price, then the owner takes over.
+  bulk_min_qty: 20
+  # WhatsApp message types: photos, videos, files, voice notes.
+  media: [image, video, document, audio]
+  rules:
+    - name: custom_work
+      reason: Custom work (engraving, logo, own size or colour)
+      phrases:
+        - engraving
+        - engrave
+        - engraved
+        - logo
+        - custom
+        - customize
+        - customise
+        - customized
+        - customised
+        - customization
+        - personalized
+        - personalised
+        - naam likh
+        - naam likhwana
+        - naam likhwa
+        - name likh
+        - name likhwana
+        - print my name
+        - apni size
+        - apne size
+        - size banwana
+        - special size
+        - colour change
+        - color change
+        - different colour
+        - different color
+        - dusra colour
+        - dusra color
+        - کسٹم
+        - لوگو
+        - نام لکھ
+        - نام لکھوانا

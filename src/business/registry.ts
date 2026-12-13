@@ -23,22 +23,35 @@ const businessRulesSchema = z.strictObject({
   }),
   order: z.strictObject({
     required_fields: z.array(z.enum(['name', 'phone', 'city', 'address', 'quantity', 'product'])).min(1),
+    high_value_pkr: z.number().int().positive().optional(),
+    delivery_cities: z.array(z.string().trim().min(2)).min(1).optional(),
   }),
   handoff: z
     .strictObject({
-      max_pieces: z.number().int().positive(),
+      bulk_min_qty: z.number().int().min(2),
       media: z.array(z.enum(['image', 'video', 'document', 'audio'])),
       rules: handoffRulesSchema,
     })
     .optional(),
 });
 
+const adId = z.string().regex(/^\d{5,30}$/, 'an ad ID: digits only, in quotes');
 const adsSchema = z.strictObject({
-  ad_ids: z.array(z.string().regex(/^\d{5,30}$/, 'an ad ID: digits only, in quotes')).max(1000),
+  ad_ids: z.array(adId).max(1000),
+  ad_details: z
+    .record(adId, z.strictObject({ product: z.string().trim().min(1).max(200), offer: z.string().trim().min(1).max(300).optional() }))
+    .default({}),
 });
 
+/** What an ad shows; told to the AI. */
+export interface AdDetails {
+  product: string;
+  offer?: string;
+}
+
 export interface BusinessHandoff {
-  maxPieces: number;
+  /** Orders of this many pieces or more go to the owner, without a price. */
+  bulkMinQty: number;
   media: readonly ('image' | 'video' | 'document' | 'audio')[];
   rules: z.infer<typeof handoffRulesSchema>;
 }
@@ -51,7 +64,12 @@ export interface Business {
   requiredFields: z.infer<typeof businessRulesSchema>['order']['required_fields'];
   /** Handoff rules on top of the shared ones; null = none. */
   handoff: BusinessHandoff | null;
+  /** Orders above this go to the owner; null = no limit. */
+  highValuePkr: number | null;
+  /** Cities with a known delivery time; null = not checked. */
+  deliveryCities: readonly string[] | null;
   adIds: ReadonlySet<string>;
+  adDetails: Readonly<Record<string, AdDetails>>;
   promptPath: string;
   knowledgePath: string;
 }
@@ -84,6 +102,8 @@ function loadBusiness(root: string, id: BusinessId): Business {
   const dir = join(root, id);
   const cfg = readYaml(join(dir, 'rules.yaml'), businessRulesSchema);
   const ads = readYaml(join(dir, 'ads.yaml'), adsSchema);
+  const unlisted = Object.keys(ads.ad_details).filter((ad) => !ads.ad_ids.includes(ad));
+  if (unlisted.length > 0) throw new Error(`Invalid ${join(dir, 'ads.yaml')}: add ${unlisted.join(', ')} to ad_ids too`);
   const promptPath = join(dir, 'prompt.md');
   const knowledgePath = join(dir, 'knowledge.md');
   readText(promptPath);
@@ -98,8 +118,11 @@ function loadBusiness(root: string, id: BusinessId): Business {
       weakKeywords: cfg.routing.weak_keywords,
     },
     requiredFields: cfg.order.required_fields,
-    handoff: cfg.handoff ? { maxPieces: cfg.handoff.max_pieces, media: cfg.handoff.media, rules: cfg.handoff.rules } : null,
+    handoff: cfg.handoff ? { bulkMinQty: cfg.handoff.bulk_min_qty, media: cfg.handoff.media, rules: cfg.handoff.rules } : null,
+    highValuePkr: cfg.order.high_value_pkr ?? null,
+    deliveryCities: cfg.order.delivery_cities ?? null,
     adIds: new Set(ads.ad_ids),
+    adDetails: ads.ad_details,
     promptPath,
     knowledgePath,
   };

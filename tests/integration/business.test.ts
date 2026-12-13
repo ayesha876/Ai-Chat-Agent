@@ -157,7 +157,7 @@ describe('routing a new chat', () => {
   it('classifier decides when the keywords cannot: ONE call for both checks', async () => {
     const waId = nextNumber();
     classifier.result = { label: 'customer', business: 'wood', usage: null };
-    await says(waId, 'shadi ke liye kuch khoobsurat dikhayen');
+    await says(waId, 'ghar ke liye kuch khoobsurat dikhayen');
     expect(classifier.calls).toBe(1);
     expect((await convo(waId)).businessId).toBe('wood');
     expect(repliesTo(waId)).toEqual(['Ji, bataiye.']);
@@ -381,7 +381,7 @@ describe('database', () => {
     } finally {
       client.release();
     }
-    expect(await runMigrations('test')).toEqual(['007_business_id.sql', '008_chat_memory.sql', '009_limits.sql']);
+    expect(await runMigrations('test')).toEqual(['007_business_id.sql', '008_chat_memory.sql', '009_limits.sql', '010_order_alerts.sql', '011_llm_usage_detail.sql']);
     for (const table of ['conversations', 'messages', 'orders', 'message_costs']) {
       expect(await q(`SELECT business_id FROM "test".${table}`)).toEqual([{ business_id: 'wood' }]);
     }
@@ -389,6 +389,7 @@ describe('database', () => {
       { kind: 'reply_sent', business_id: 'wood' },
       { kind: 'admin_command', business_id: null },
     ]);
-    expect(await q('SELECT quantity FROM "test".orders')).toEqual([{ quantity: 3 }]);
+    // An order from before the owner alerts must not send one.
+    expect(await q('SELECT quantity, owner_alerted_at IS NOT NULL AS told FROM "test".orders')).toEqual([{ quantity: 3, told: true }]);
   });
 });

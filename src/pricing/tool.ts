@@ -90,22 +90,22 @@ function withoutNulls(input: unknown): unknown {
   return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null));
 }
 
-/** The engine's answer, unless the order is above the owner's piece limit. */
-export function quoteWithinLimit(input: unknown, pricing: Pricing, maxPieces: number): QuoteCall {
+/** The engine's answer, unless the order has so many pieces that the owner gives the price. */
+export function quoteWithinLimit(input: unknown, pricing: Pricing, bulkMinQty: number): QuoteCall {
   const quote = quotePrice(input, pricing);
   const parsed = quoteInputSchema.safeParse(input);
-  if (quote.status === 'rejected' || !parsed.success || (parsed.data.qty ?? 0) <= maxPieces) return { input, quote };
-  const limited: Quote = { status: 'needs_owner', reason_code: 'too_many_pieces', reason_text: `More than ${maxPieces} pieces.` };
+  if (quote.status === 'rejected' || !parsed.success || (parsed.data.qty ?? 0) < bulkMinQty) return { input, quote };
+  const limited: Quote = { status: 'needs_owner', reason_code: 'too_many_pieces', reason_text: `${bulkMinQty} pieces or more.` };
   return { input, quote: limited, calculated: quote };
 }
 
 /** Create one per customer turn: it collects that turn's quotes. */
-export function createQuoteTool(pricing: Pricing, maxPieces = Infinity): QuoteTool {
+export function createQuoteTool(pricing: Pricing, bulkMinQty = Infinity): QuoteTool {
   let calls: readonly QuoteCall[] = [];
   return {
     definition: buildDefinition(pricing),
     run(raw) {
-      const call = quoteWithinLimit(withoutNulls(raw), pricing, maxPieces);
+      const call = quoteWithinLimit(withoutNulls(raw), pricing, bulkMinQty);
       calls = [...calls, call];
       return JSON.stringify(call.quote);
     },

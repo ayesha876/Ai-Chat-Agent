@@ -18,9 +18,13 @@ export interface OrderDraft {
   address?: string;
   quantity?: number;
   product?: string;
+  /** As the customer said it; for orders the owner prices. */
+  size?: string;
+  /** A bulk order the owner already took over. */
+  with_owner?: boolean;
   /** "customer" if typed in chat, "whatsapp" if taken from the chat's own number. */
   phone_source?: 'customer' | 'whatsapp';
-  /** Printing orders: filled from the price calculator only, never from the AI's `order`. */
+  /** Filled by the price calculator (printing) or the catalogue prices (wood), never from the AI's `order`. */
   print_type?: string;
   print_size?: string;
   quoted_total?: number;
@@ -50,14 +54,14 @@ export function normalizePhone(raw: string): string | undefined {
  * A clear whole number only: 2, "2", "2 bottles". Ambiguous text ("2-3", "2 or 3", "1.5")
  * gives undefined rather than a wrong number (never "2-3" -> 23).
  */
-function toQuantity(v: unknown): number | undefined {
+function toQuantity(v: unknown, max = MAX_QUANTITY): number | undefined {
   let n: number | undefined;
   if (typeof v === 'number') n = v;
   else if (typeof v === 'string') {
-    const m = /^\s*(\d{1,4})(?:\s+[\p{L}\s]*)?$/u.exec(v);
+    const m = /^\s*(\d{1,6})(?:\s+[\p{L}\s]*)?$/u.exec(v);
     n = m ? Number(m[1]) : undefined;
   }
-  return n !== undefined && Number.isInteger(n) && n > 0 && n <= MAX_QUANTITY ? n : undefined;
+  return n !== undefined && Number.isInteger(n) && n > 0 && n <= max ? n : undefined;
 }
 
 function toText(v: unknown): string | undefined {
@@ -109,7 +113,19 @@ export function fromModelOrder(order: Record<string, unknown> | undefined): Orde
     // A top-level quantity wins; otherwise the one inside the product object(s).
     quantity: toQuantity(pick('quantity')) ?? nested.quantity,
     product: nested.product,
+    size: toText(order.size),
   });
+}
+
+/** All pieces of the model's `order` together, also when its quantity is only that of one item. 0 = not given. */
+export function orderedPieces(order: Record<string, unknown> | undefined): number {
+  if (!order) return 0;
+  const read = (v: unknown) => toQuantity(v, Number.MAX_SAFE_INTEGER) ?? 0;
+  const value = pickFrom(order, 'product');
+  const items = (Array.isArray(value) ? value : [value]).filter(isRecord).map((it) => read(pickFrom(it, 'quantity')));
+  const inText = [...(fromProductValue(value).product ?? '').matchAll(/\sx(\d{1,6})\b/g)].map((m) => Number(m[1]));
+  const total = (values: readonly number[]) => values.reduce((a, b) => a + b, 0);
+  return Math.max(read(pickFrom(order, 'quantity')), total(items), total(inText));
 }
 
 // (?<![\d+]) / (?!\d): never match part of a longer number (CNIC, order id, ...).

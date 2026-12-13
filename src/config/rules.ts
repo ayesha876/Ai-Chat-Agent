@@ -62,6 +62,7 @@ const rulesSchema = z.object({
   }),
   order: z.object({
     draft_expiry_hours: z.number().positive().max(24 * 30),
+    abandoned_minutes: z.number().int().min(5).max(24 * 60),
     cities: z.array(z.string().trim().min(2)).max(500),
   }),
   routing: z.object({
@@ -73,6 +74,9 @@ const rulesSchema = z.object({
   }),
   handoff_rules: z.object({
     rules: handoffRulesSchema,
+    after_order_rules: handoffRulesSchema,
+    anger_phrases: z.array(z.string().trim().min(2)).max(200),
+    same_question_times: z.number().int().min(2).max(10),
     holding_replies: z.object({
       english: z.string(),
       roman_urdu: z.string(),
@@ -100,6 +104,7 @@ const rulesSchema = z.object({
   }),
   admin: z.object({
     timezone: z.string().refine(isTimeZone, 'IANA time zone like Asia/Karachi'),
+    daily_summary_hour: z.number().int().min(0).max(23).nullable(),
   }),
   limits: z.object({
     messages_per_minute_per_customer: z.number().int().min(1).max(1000),

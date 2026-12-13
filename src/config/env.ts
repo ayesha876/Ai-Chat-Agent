@@ -35,7 +35,8 @@ const envSchema = z
     REPLY_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like claude-haiku-5-5').default('claude-haiku-5-5'),
     /** Claude model for short classification calls (reserved; not called yet). */
     CLASSIFIER_MODEL: z.string().regex(/^[a-z0-9.-]+$/, 'model id like claude-haiku-5-5').default('claude-haiku-5-5'),
-    SHEETS_PROVIDER: z.enum(['csv', 'google_sheets']).default('csv'),
+    /** database = no sheet, orders stay in the orders table. csv = a local file, not on the live server. */
+    SHEETS_PROVIDER: z.enum(['database', 'csv', 'google_sheets']).default('database'),
     /** Order sheet file when SHEETS_PROVIDER=csv (git-ignored under data/). */
     ORDERS_CSV_PATH: z.string().trim().min(1).default('data/orders.csv'),
     ALERT_PROVIDER: z.enum(['console', 'telegram', 'whatsapp']).default('console'),
@@ -69,6 +70,13 @@ const envSchema = z
   .superRefine((cfg, ctx) => {
     if (cfg.LLM_PROVIDER === 'free' && cfg.GEMINI_API_KEY.trim().length < 20) {
       ctx.addIssue({ code: 'custom', path: ['GEMINI_API_KEY'], message: 'required when LLM_PROVIDER=free' });
+    }
+    if (cfg.NODE_ENV === 'production' && cfg.SHEETS_PROVIDER === 'csv') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SHEETS_PROVIDER'],
+        message: 'csv is a file on the server, which is erased at every deploy: use database',
+      });
     }
     if (cfg.ALERT_PROVIDER === 'whatsapp' && cfg.OWNER_ADMIN_NUMBER === cfg.META_BUSINESS_NUMBER) {
       ctx.addIssue({

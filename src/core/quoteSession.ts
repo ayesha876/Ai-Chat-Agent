@@ -47,8 +47,8 @@ export interface QuoteSession {
   calls(): readonly QuoteCall[];
 }
 
-const recalculate = (saved: readonly unknown[], pricing: Pricing, maxPieces = Infinity): OkCall[] =>
-  saved.map((input) => quoteWithinLimit(input, pricing, maxPieces)).filter(isOk);
+const recalculate = (saved: readonly unknown[], pricing: Pricing, bulkMinQty = Infinity): OkCall[] =>
+  saved.map((input) => quoteWithinLimit(input, pricing, bulkMinQty)).filter(isOk);
 
 /** The same quote twice counts once. */
 function distinct(calls: readonly OkCall[]): OkCall[] {
@@ -79,8 +79,8 @@ export interface CustomerTurn {
   /** Every order detail was already known before this turn, so the customer can be confirming now. */
   detailsKnown: boolean;
   customerText: string;
-  /** More pieces than this go to the owner, without a price. */
-  maxPieces?: number;
+  /** This many pieces or more go to the owner, without a price. */
+  bulkMinQty?: number;
 }
 
 /** A message of only these words confirms the order as it is; anything else may change it. */
@@ -106,11 +106,11 @@ export function createQuoteSession(
   pricing: Pricing,
   knowledge: string,
   saved: readonly unknown[],
-  { detailsKnown, customerText, maxPieces = Infinity }: CustomerTurn,
+  { detailsKnown, customerText, bulkMinQty = Infinity }: CustomerTurn,
 ): QuoteSession {
-  const earlier = recalculate(saved, pricing, maxPieces);
-  let tool: QuoteTool = createQuoteTool(pricing, maxPieces);
-  const tooMany = (d: AgentDecision) => (fromModelOrder(d.order).quantity ?? 0) > maxPieces;
+  const earlier = recalculate(saved, pricing, bulkMinQty);
+  let tool: QuoteTool = createQuoteTool(pricing, bulkMinQty);
+  const tooMany = (d: AgentDecision) => (fromModelOrder(d.order).quantity ?? 0) >= bulkMinQty;
   const usedNow = () => tool.calls().length > 0;
   const active = (): OkCall[] => (usedNow() ? tool.calls().filter(isOk) : earlier);
   const allowed = (): Quote[] => (usedNow() ? tool.calls().map((c) => c.quote) : earlier.map((c) => c.quote));
@@ -148,7 +148,7 @@ export function createQuoteSession(
 
   return {
     newAttempt() {
-      tool = createQuoteTool(pricing, maxPieces);
+      tool = createQuoteTool(pricing, bulkMinQty);
       const current = tool;
       return { tool: { definition: current.definition, run: current.run }, check };
     },
@@ -161,7 +161,7 @@ export function createQuoteSession(
         return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: mayUseOwnWords(decision.reply), quotes: null };
       }
       if (tooMany(decision)) {
-        const handoffReason = [decision.handoffReason, `More than ${maxPieces} pieces.`].filter(Boolean).join(': ');
+        const handoffReason = [decision.handoffReason, `${bulkMinQty} pieces or more.`].filter(Boolean).join(': ');
         return { decision: { ...decision, action: 'handoff', handoffReason }, ownWords: false, quotes: null };
       }
       const [only] = active();

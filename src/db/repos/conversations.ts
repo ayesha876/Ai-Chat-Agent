@@ -117,6 +117,7 @@ export async function setBusiness(id: number, from: BusinessId | null, to: Busin
         SET business_id = $3,
             order_draft = CASE WHEN $2::text IS NULL THEN order_draft END,
             order_draft_updated_at = CASE WHEN $2::text IS NULL THEN order_draft_updated_at END,
+            draft_notified_at = CASE WHEN $2::text IS NULL THEN draft_notified_at END,
             quotes = NULL, quotes_updated_at = NULL, summary = NULL, summary_until_id = NULL,
             updated_at = now()
       WHERE id = $1 AND business_id IS NOT DISTINCT FROM $2::text`,
@@ -137,6 +138,11 @@ export async function setBusiness(id: number, from: BusinessId | null, to: Busin
 /** The "wooden items or printing?" question was sent in this chat. */
 export async function markBusinessAsked(id: number, db: Db = pool): Promise<void> {
   await db.query('UPDATE conversations SET business_asked_at = now(), updated_at = now() WHERE id = $1', [id]);
+}
+
+/** A TikTok link has no ad data: its pre-filled text names TikTok. Only for a chat without a known source. */
+export async function setTikTokSource(id: number, db: Db = pool): Promise<void> {
+  await db.query(`UPDATE conversations SET entry_source = 'tiktok', updated_at = now() WHERE id = $1 AND entry_source = 'organic'`, [id]);
 }
 
 export async function setReferral(
@@ -283,10 +289,49 @@ export async function setOrderDraft(id: number, draft: object | null, db: Db = p
   await db.query(
     `UPDATE conversations
         SET order_draft = $2, order_draft_updated_at = CASE WHEN $2::jsonb IS NULL THEN NULL ELSE now() END,
+            draft_notified_at = CASE WHEN $2::jsonb IS NULL THEN NULL ELSE draft_notified_at END,
             updated_at = now()
       WHERE id = $1`,
     [id, draft === null ? null : JSON.stringify(draft)],
   );
+}
+
+/**
+ * Takes one chat of the AI whose customer stopped in the middle of an order and marks it as told,
+ * so each unfinished order gives one notice. A product or a quantity alone is a price question, not an order.
+ */
+export async function claimAbandonedDraft(
+  now: Date,
+  quietMinutes: number,
+  maxAgeHours: number,
+  db: Db = pool,
+): Promise<{ convo: Conversation; draft: Record<string, unknown> } | null> {
+  const { rows } = await db.query<Row & { order_draft: Record<string, unknown> }>(
+    `UPDATE conversations SET draft_notified_at = $1::timestamptz
+      WHERE id = (
+        SELECT id FROM conversations
+         WHERE mode = 'ai' AND business_id IS NOT NULL
+           AND order_draft ?| ARRAY['name', 'city', 'address']
+           -- The bot asked last: the customer is the one who stopped (not waiting for us).
+           AND (SELECT m.sender FROM messages m
+                 WHERE m.conversation_id = conversations.id AND m.origin = 'live' AND NOT m.over_limit
+                 ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) = 'ai'
+           -- The owner has not written in this chat since the order details were saved.
+           AND (last_owner_msg_at IS NULL OR last_owner_msg_at < order_draft_updated_at)
+           AND order_draft_updated_at > $1::timestamptz - make_interval(hours => $3)
+           AND GREATEST(order_draft_updated_at, last_customer_msg_at) <= $1::timestamptz - make_interval(mins => $2)
+           AND (draft_notified_at IS NULL OR draft_notified_at <= $1::timestamptz - make_interval(hours => $3))
+         ORDER BY id LIMIT 1
+           FOR UPDATE SKIP LOCKED)
+      RETURNING *`,
+    [now, quietMinutes, maxAgeHours],
+  );
+  return rows[0] ? { convo: toConversation(rows[0]), draft: rows[0].order_draft } : null;
+}
+
+/** The notice could not be sent: it is tried again. */
+export async function releaseAbandonedDraft(id: number, db: Db = pool): Promise<void> {
+  await db.query('UPDATE conversations SET draft_notified_at = NULL WHERE id = $1', [id]);
 }
 
 /** Inputs of the chat's latest price quotes; none if untouched for `maxAgeHours`. */

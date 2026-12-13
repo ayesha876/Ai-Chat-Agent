@@ -164,7 +164,6 @@ describe('printing chats', () => {
 
 describe('chats that go to the owner', () => {
   it.each([
-    ['too_many_pieces', '21 SG shirts DTF 10x10 inch kitne ki hongi?', 'More than 20 pieces: 21'],
     ['design_charges', 'Shirt ke design charges kya hain?', 'design'],
     ['rush_order', 'Mugs urgent chahiye hain mujhe', 'Urgent'],
     ['delivery', 'Mugs ki delivery charges kya hain?', 'delivery'],
@@ -194,7 +193,6 @@ describe('chats that go to the owner', () => {
   });
 
   it.each([
-    ['above 20 pieces, found by the calculator', { ...SHIRTS, qty: 24 }, ['24 pieces', 'Rs 30000', 'too_many_pieces']],
     ['both sides', { product: 'pvc_card', print_type: 'uv', sides: 2, qty: 5 }, ['2 sides', 'double_side']],
     ['bottle', { product: 'bottle', print_type: 'uv', qty: 10 }, ['printing only: Rs 100 per piece', 'price_unconfirmed']],
     ['custom shield', { product: 'acrylic_shield_2x4', width: 3, height: 5, qty: 1 }, ['custom_size']],
@@ -207,18 +205,17 @@ describe('chats that go to the owner', () => {
   });
 });
 
-it('after a handoff for too many pieces, "yes" cannot confirm the earlier, smaller quote', async () => {
+it('after the order grew to 50 pieces, "yes" cannot confirm the earlier, smaller quote', async () => {
   const waId = nextNumber();
   await says(waId, '12 SG shirts DTF 10x10 inch kitne ki hongi', { quote: SHIRTS, reply: 'Total Rs 15000.' });
   await says(waId, 'acha 50 shirts kar dein');
-  expect(alerts[0]).toContain('More than 20 pieces: 50');
-  expect(alerts[0]).toContain('Last quote: SG shirt');
+  expect(alerts[0]).toContain('20 pieces or more: 50');
   expect(await savedQuotes(waId)).toBeNull();
 });
 
 describe('normal chats do not alert the owner', () => {
   it.each([
-    ['20 pieces are fine', ['20 SG shirts DTF 10x10 inch kitne ki?'], { quote: { ...SHIRTS, qty: 20 }, reply: 'Total Rs 25000.' }],
+    ['19 pieces are fine', ['19 SG shirts DTF 10x10 inch kitne ki?'], { quote: { ...SHIRTS, qty: 19 }, reply: 'Total Rs 23750.' }],
     ['a product question', ['Mugs par kaun si printing hoti hai?', 'Acha, inner mug'], { reply: 'Sublimation hoti hai.' }],
     ['has a design, will answer tomorrow', ['Shirt ka design mere paas hai', 'Kal tak soch ke bataunga'], { reply: 'Theek hai.' }],
   ])('%s', async (_name, turns, step) => {

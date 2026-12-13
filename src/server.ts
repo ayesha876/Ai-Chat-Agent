@@ -5,6 +5,8 @@ import { allBusinesses } from './business/registry.js';
 import { env } from './config/env.js';
 import { rules } from './config/rules.js';
 import { drainBackground } from './core/background.js';
+import { startOrderAlerts } from './core/orderAlerts.js';
+import { startOwnerSchedule } from './core/ownerSchedule.js';
 import { loadSystemPrompts } from './core/prompt.js';
 import { startReplyWorker } from './core/replyWorker.js';
 import { startRetention } from './core/retention.js';
@@ -28,6 +30,10 @@ const app = createApp(adapters);
 const stopReplyWorker = startReplyWorker(adapters);
 // Appends completed orders to the order sheet (orders table = outbox; retried until written).
 const stopSheetWriter = startSheetWriter(adapters);
+// Tells the owner about every completed order (repeated until the alert goes out).
+const stopOrderAlerts = startOrderAlerts(adapters);
+// Unfinished orders and the daily summary.
+const stopOwnerSchedule = startOwnerSchedule(adapters);
 // Only the live server deletes old message text, never a developer's computer.
 const stopRetention = env.NODE_ENV === 'production' ? startRetention() : () => undefined;
 
@@ -56,6 +62,8 @@ async function shutdown(signal: string): Promise<void> {
   server.close();
   stopReplyWorker(); // jobs not started yet stay in the DB and run after restart
   stopSheetWriter(); // pending orders stay in the DB and are written after restart
+  stopOrderAlerts();
+  stopOwnerSchedule();
   stopRetention();
   await drainBackground();
   await pool.end();

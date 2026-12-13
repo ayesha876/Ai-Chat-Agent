@@ -93,8 +93,11 @@ export function createAlertProvider(messaging: MessagingProvider): AlertProvider
   }
 }
 
-export function createSheetsProvider(): SheetsProvider {
-  switch (env.SHEETS_PROVIDER) {
+/** null = no sheet: the orders stay in the database only. */
+export function createSheetsProvider(provider = env.SHEETS_PROVIDER): SheetsProvider | null {
+  switch (provider) {
+    case 'database':
+      return null;
     case 'csv':
       return new CsvSheetsProvider(env.ORDERS_CSV_PATH);
     case 'google_sheets':
@@ -108,7 +111,7 @@ export interface Adapters {
   classifier: ClassifierProvider;
   summarizer: SummaryProvider;
   alerts: AlertProvider;
-  sheets: SheetsProvider;
+  sheets: SheetsProvider | null;
 }
 
 export function createAdapters(): Adapters {

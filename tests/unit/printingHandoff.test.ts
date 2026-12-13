@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { formatHandoffAlert } from '../../src/adapters/alerts/whatsapp.js';
 import { businesses } from '../../src/business/registry.js';
 import { type TurnMessage, matchBusinessRule } from '../../src/core/businessHandoff.js';
+import { piecesIn } from '../../src/core/pieces.js';
 import { describeOrder } from '../../src/core/handoffDetails.js';
 import { createQuoteSession } from '../../src/core/quoteSession.js';
 import { pricingOf } from '../../src/pricing/store.js';
@@ -84,8 +85,10 @@ describe('media', () => {
   });
 });
 
-describe('more than 20 pieces', () => {
+describe('20 pieces or more', () => {
   it.each([
+    '20 shirts ka rate?',
+    'qty 20',
     '21 shirts ka rate?',
     'Price for 60 SG shirts with DTF print 10x10 inches?',
     '50 round neck shirts chahiye',
@@ -108,12 +111,12 @@ describe('more than 20 pieces', () => {
     'order by 50 shirts',
     '50 ٹی شرٹس',
     '21 مگز',
-  ])('goes to the owner: %s', (body) => {
-    expect(matchBusinessRule([text(body)], printing)).toMatchObject({ rule: 'too_many_pieces' });
+  ])('a bulk order: %s', (body) => {
+    expect(piecesIn([body])).toBeGreaterThanOrEqual(20);
   });
 
   it.each([
-    '20 shirts ka rate?',
+    '19 shirts ka rate?',
     '10 shirts, 24 inch print',
     '12x24 shirts par',
     'Rs 500 shirts?',
@@ -123,44 +126,41 @@ describe('more than 20 pieces', () => {
     'shirt 500 mein de dein',
     'Shirts 12 by 24 inch',
     '1 dozen mugs',
-    'qty 20',
+    'qty 19',
     '03001234567',
-  ])('stays with the AI: %s', (body) => {
+  ])('not a bulk order: %s', (body) => {
+    expect(piecesIn([body])).toBeLessThan(20);
     expect(ruleFor(body)).toBeNull();
   });
 
-  it('tells the owner how many', () => {
-    expect(matchBusinessRule([text('60 SG shirts')], printing)).toMatchObject({ reason: expect.stringContaining('60') });
-  });
-
-  it('wood has no such rules', () => {
-    expect(matchBusinessRule([text('100 pieces urgent'), { type: 'image', text: '' }], businesses.wood.handoff)).toBeNull();
+  it('wood does not have the printing rules', () => {
+    expect(matchBusinessRule([text('urgent chahiye, delivery kab hogi')], businesses.wood.handoff)).toBeNull();
   });
 });
 
-const SHIRTS = { product: 'sg_shirt', print_type: 'dtf', width: 10, height: 10, unit: 'in', qty: 20 };
+const SHIRTS = { product: 'sg_shirt', print_type: 'dtf', width: 10, height: 10, unit: 'in', qty: 19 };
 const BOTTLES = { product: 'bottle', print_type: 'uv', qty: 10 };
 
 describe('the limit inside the calculator', () => {
-  it('gives the AI no price above 20 pieces, whatever the product', () => {
+  it('gives the AI no price from 20 pieces on, whatever the product', () => {
     const tool = createQuoteTool(pricing, 20);
     expect(JSON.parse(tool.run(SHIRTS)).status).toBe('ok');
-    for (const input of [{ ...SHIRTS, qty: 21 }, { ...BOTTLES, qty: 21 }, { product: 'pvc_card', print_type: 'uv', qty: 21 }]) {
+    for (const input of [{ ...SHIRTS, qty: 20 }, { ...BOTTLES, qty: 20 }, { product: 'pvc_card', print_type: 'uv', qty: 20 }]) {
       expect(JSON.parse(tool.run(input))).toEqual({
         status: 'needs_owner',
         reason_code: 'too_many_pieces',
-        reason_text: 'More than 20 pieces.',
+        reason_text: '20 pieces or more.',
       });
     }
   });
 
   const session = (saved: unknown[] = []) =>
-    createQuoteSession(pricing, '', saved, { detailsKnown: true, customerText: 'ji confirm', maxPieces: 20 });
+    createQuoteSession(pricing, '', saved, { detailsKnown: true, customerText: 'ji confirm', bulkMinQty: 20 });
 
-  it('an order above 20 pieces is never completed, even without the calculator', () => {
+  it('an order of 20 pieces or more is never completed, even without the calculator', () => {
     const s = session([SHIRTS]);
     const { check } = s.newAttempt();
-    const decision = { reply: 'Order confirm', action: 'order_complete' as const, order: { product: 'SG shirt', quantity: 25 } };
+    const decision = { reply: 'Order confirm', action: 'order_complete' as const, order: { product: 'SG shirt', quantity: 20 } };
     expect(check(decision)).toEqual([]);
     expect(s.outcome(decision)).toMatchObject({ decision: { action: 'handoff' }, ownWords: false, quotes: null });
   });
@@ -198,8 +198,8 @@ describe('what the owner sees', () => {
   });
 
   it('without a new quote: the last one', () => {
-    const details = describeOrder({ pricing, saved: SHIRTS, order: { product: 'SG shirt, black', quantity: 20 } });
-    expect(details).toContain('Order so far: SG shirt | dtf | 10x10 in | 20 pieces');
+    const details = describeOrder({ pricing, saved: SHIRTS, order: { product: 'SG shirt, black', quantity: 19 } });
+    expect(details).toContain('Order so far: SG shirt | dtf | 10x10 in | 19 pieces');
     expect(details).toContain('Last quote: SG shirt');
   });
 

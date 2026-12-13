@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rules } from '../../src/config/rules.js';
 import { beginSend, isInFlight } from '../../src/core/inflight.js';
-import { detectLanguage } from '../../src/core/language.js';
+import { detectChatLanguage, detectLanguage } from '../../src/core/language.js';
 import { matchHandoffRule } from '../../src/core/ruleEngine.js';
 
 const R = rules.handoff_rules.rules;
@@ -81,6 +81,21 @@ describe('matchHandoffRule (rules.yaml handoff_rules)', () => {
 
   it('first rule in rules.yaml order wins', () => {
     expect(rule('fraud! refund do')).toBe('refund'); // refund is listed before complaint
+  });
+});
+
+describe('detectChatLanguage: an answer of only details', () => {
+  it.each([
+    ['roman_urdu', ['8x12, Ali, Lahore'], ['20 trays chahiye']],
+    ['urdu', ['Ali, Lahore'], ['مجھے بیس ٹرے چاہیے']],
+    ['english', ['Ali, Lahore'], ['I need 20 trays']],
+    ['roman_urdu', ['mujhe total batayein'], ['I need 20 trays']],
+  ] as const)('%s', (language, turn, earlier) => {
+    expect(detectChatLanguage(turn, earlier)).toBe(language);
+  });
+
+  it('"chahiye" is enough between product codes', () => {
+    expect(detectLanguage(['P-01 7 pieces, P-02 7 pieces, K-12 7 pieces chahiye'])).toBe('roman_urdu');
   });
 });
 

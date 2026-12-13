@@ -65,6 +65,8 @@ no_reply:
 order:
   # An unfinished order untouched this long is dropped (the customer starts fresh).
   draft_expiry_hours: 72
+  # The owner is told once when a customer stops answering in the middle of an order for this long.
+  abandoned_minutes: 60
   # Cities recognised directly from the customer's text (in addition to what the AI extracts).
   cities:
     - Karachi
@@ -224,6 +226,157 @@ handoff_rules:
         - reseller
         - thok
         - ہول سیل
+    - name: wedding_corporate
+      reason: Wedding or corporate order
+      phrases:
+        - wedding
+        - weddings
+        - corporate
+        - shaadi
+        - shadi
+        - office gifts
+        - company gifts
+        - giveaway
+        - giveaways
+        - شادی
+        - کارپوریٹ
+    - name: discount
+      reason: Wants a discount or a lower price
+      phrases:
+        - discount
+        - discounts
+        - concession
+        - riayat
+        - last price
+        - final price
+        - best price
+        - lowest price
+        - rate kam
+        - price kam
+        - qeemat kam
+        - kam karo
+        - kam karein
+        - kam karen
+        - kam kar do
+        - kam kar dein
+        - kam kar den
+        - thora kam
+        - thoda kam
+        - kuch kam
+        - reduce the price
+        - lower the price
+        - ڈسکاؤنٹ
+        - رعایت
+        - قیمت کم
+        - ریٹ کم
+        - کم کر دیں
+        - کم کریں
+    - name: payment
+      reason: Payment sent, or a problem with a payment
+      phrases:
+        - payment sent
+        - payment done
+        - payment ho gayi
+        - payment ho gai
+        - payment kar di
+        - payment kardi
+        - payment kar diya
+        - payment bhej di
+        - advance bhej diya
+        - advance bhej di
+        - advance de diya
+        - paise bhej diye
+        - paisay bhej diye
+        - pese bhej diye
+        - i have paid
+        - i paid
+        - transaction id
+        - payment screenshot
+        - payment failed
+        - payment issue
+        - payment problem
+        - payment nahi ho rahi
+        - payment nahi ja rahi
+        - payment nahi hui
+        - paise kat gaye
+        - paisay kat gaye
+        - amount deducted
+        - پیسے بھیج دیے
+        - پیمنٹ کر دی
+        - پیمنٹ ہو گئی
+        - پیسے کٹ گئے
+    - name: legal
+      reason: Legal threat
+      phrases:
+        - lawyer
+        - legal notice
+        - legal action
+        - sue you
+        - court mein
+        - court case
+        - court jaunga
+        - case karunga
+        - case karungi
+        - case kar dunga
+        - case kar dungi
+        - wakeel
+        - vakeel
+        - cyber crime
+        - وکیل
+        - عدالت
+        - قانونی کارروائی
+  # Checked only when this chat placed an order in the last 30 days.
+  after_order_rules:
+    - name: order_change
+      reason: Wants to change or cancel an order that is already placed
+      phrases:
+        - change my order
+        - change the order
+        - order change
+        - order mein change
+        - order me change
+        - order mein tabdeeli
+        - cancel
+        - address change
+        - change address
+        - change my address
+        - quantity change
+        - آرڈر کینسل
+        - کینسل
+        - آرڈر تبدیل
+  # Two messages in a row with one of these -> the owner. Strong words are in "complaint" above.
+  anger_phrases:
+    - useless
+    - pathetic
+    - ridiculous
+    - bad service
+    - waste of time
+    - time waste
+    - stupid
+    - idiot
+    - nonsense
+    - bekar
+    - bekaar
+    - faltu
+    - ghatiya
+    - fazool
+    - pagal
+    - gussa
+    - angry
+    - reply kyun nahi
+    - reply kyu nahi
+    - jawab kyun nahi
+    - jawab kyu nahi
+    - kya masla hai
+    - tang aa gaya
+    - tang aa gayi
+    - بیکار
+    - گھٹیا
+    - فضول
+    - غصہ
+    - جواب کیوں نہیں
+  # The same question this many times -> the owner.
+  same_question_times: 3
   # Holding reply sent when a rule hands off, in the customer's script. Must not mention the
   # owner or a transfer (same rule as the system prompt). Empty text = hand off silently.
   holding_replies:
@@ -292,6 +445,8 @@ audience:
 admin:
   # Owner commands (sent from OWNER_ADMIN_NUMBER). "orders today" counts from local midnight here.
   timezone: Asia/Karachi
+  # The owner gets yesterday's summary at this hour (0 to 23). Empty = no summary.
+  daily_summary_hour: 9
 
 windows:
   # Meta only accepts plain (non-template) messages within 24h of the customer's last message.

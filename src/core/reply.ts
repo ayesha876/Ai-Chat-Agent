@@ -19,9 +19,10 @@
  *    handoff/order action, and audit logging on failure paths never blocks the owner alert.
  */
 import type { Adapters } from '../adapters/index.js';
+import { type ChatTurn, addUsage } from '../adapters/llm/types.js';
 import { GraphApiError } from '../adapters/messaging/graphClient.js';
 import type { BusinessId } from '../business/ids.js';
-import { businesses, requiredFields } from '../business/registry.js';
+import { allBusinesses, businesses, requiredFields } from '../business/registry.js';
 import { env } from '../config/env.js';
 import { rules } from '../config/rules.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -29,22 +30,26 @@ import type { Conversation } from '../db/repos/conversations.js';
 import { type Db, pool, withTransaction } from '../db/pool.js';
 import { logEventSafe as safeLog } from '../db/repos/eventLog.js';
 import * as messages from '../db/repos/messages.js';
+import { lastCompletedAt } from '../db/repos/orders.js';
 import { isAiPaused } from '../db/repos/settings.js';
 import type { AudienceVerdict } from '../db/repos/audience.js';
 import type { HistoryMessage } from '../db/repos/messages.js';
 import { logger } from '../logger.js';
+import { quoteInputSchema } from '../pricing/engine.js';
 import { pricingOf } from '../pricing/store.js';
-import { decide } from './agent.js';
+import { type AgentResult, decide } from './agent.js';
 import { type AiLimit, aiLimitReached, recordAiUsage } from './aiLimits.js';
 import { replyGate, screenTurn } from './audience.js';
 import { isAiEnabled, routeByClassifier, routeByKeywords } from './businessRouter.js';
 import type { AgentDecision } from './agentOutput.js';
+import { matchChatRule } from './chatRules.js';
 import { humanDelayMs } from './delay.js';
 import { llmCostUsd } from './llmCost.js';
 import { toChatTurns } from './history.js';
 import { beginSend } from './inflight.js';
-import { type ReplyLanguage, detectLanguage } from './language.js';
-import { TOO_MANY_PIECES, type TurnMessage, matchBusinessRule } from './businessHandoff.js';
+import { type ReplyLanguage, detectChatLanguage, detectLanguage } from './language.js';
+import { type BulkTurn, bulkInstruction, collectBulk, describeBulk, piecesAfter, piecesBefore } from './bulkOrder.js';
+import { TOO_MANY_PIECES, type TurnMessage, matchBusinessRule, matchMedia } from './businessHandoff.js';
 import { describeOrder } from './handoffDetails.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
@@ -67,6 +72,8 @@ const holdingReply = (language: ReplyLanguage): string => rules.handoff_rules.ho
 
 /** The business question is not repeated within this time: an unclear answer goes to the owner. */
 const BUSINESS_QUESTION_MS = 24 * 3_600_000;
+/** "cancel" or "change" is about a placed order within this time. */
+const RECENT_ORDER_MS = 30 * 24 * 3_600_000;
 
 /**
  * 'paused': the owner paused the AI ("pause"); the job is kept and runs after "resume".
@@ -108,6 +115,7 @@ async function applyAction(
   saved: boolean,
   turnTexts: readonly string[],
   orderDetails?: string,
+  handoffMode = 'ai_handoff',
 ): Promise<void> {
   if (saved) {
     await notifyOrder(adapters, convo, plan);
@@ -120,7 +128,10 @@ async function applyAction(
   }
   if (d.action === 'handoff') {
     await safeLog('ai_handoff', convo.id, { reason: d.handoffReason });
-    await handOff(adapters, convo, 'ai_handoff', d.handoffReason ?? 'unspecified', turnTexts.at(-1) ?? '', orderDetails);
+    await handOff(adapters, convo, handoffMode, d.handoffReason ?? 'unspecified', turnTexts.at(-1) ?? '', orderDetails);
+  } else if (plan.kind === 'complete' && plan.highValue !== undefined) {
+    const reason = `Big order: up to Rs ${plan.highValue}`;
+    await handOff(adapters, convo, 'rule:high_value_order', reason, turnTexts.at(-1) ?? '', orderDetails);
   }
 }
 
@@ -319,14 +330,6 @@ async function savedOrderDetails(convo: Conversation, code: string): Promise<str
   }
 }
 
-/** The customer wants more than was quoted: a later "yes" must not confirm the smaller quote. */
-async function forgetQuotes(convo: Conversation): Promise<void> {
-  if (!convo.businessId) return;
-  await conversations
-    .setQuotes(convo.id, convo.businessId, null)
-    .catch((err: unknown) => logger.error({ err, conversationId: convo.id }, 'could not clear the old quotes'));
-}
-
 /** A handoff rule matched: canned holding reply in the customer's script (no LLM), then the owner. */
 async function replyByRule(
   adapters: Adapters,
@@ -351,7 +354,6 @@ async function replyByRule(
     return 'dropped';
   }
   await handOff(adapters, convo, `rule:${match.rule}`, match.reason, lastCustomerText, await savedOrderDetails(convo, match.rule));
-  if (match.rule === TOO_MANY_PIECES) await forgetQuotes(convo);
   return 'handed_off';
 }
 
@@ -403,6 +405,14 @@ async function routeOrAnswer(
   const byKeyword = await routeByKeywords(adapters, current, t.texts);
   const match = matchHandoffRule(t.texts, rules.handoff_rules.rules);
   if (match) return byRule(byKeyword, match);
+  const orderedAt = await lastCompletedAt(current.id);
+  const hasOrder = orderedAt !== null && Date.now() - orderedAt.getTime() < RECENT_ORDER_MS;
+  const chatMatch = matchChatRule({ texts: t.texts, earlierTexts: t.earlierTexts, hasOrder }, rules.handoff_rules);
+  if (chatMatch) return byRule(byKeyword, chatMatch);
+
+  const inAnyBusiness = allBusinesses.flatMap((b) => b.handoff?.media ?? []);
+  const media = byKeyword.businessId ? null : matchMedia(t.messages, inAnyBusiness, detectLanguage(t.texts));
+  if (media) return byRule(byKeyword, media);
 
   const convo = await routeByClassifier(adapters, byKeyword, t.texts, hint);
   if (!convo.businessId) return { outcome: await askBusiness(adapters, convo, t, opts) };
@@ -433,8 +443,8 @@ async function loadQuoteSession(
   const hours = rules.order.draft_expiry_hours;
   const [saved, order] = await Promise.all([conversations.getQuotes(convo.id, businessId, hours), conversations.getOrderDraft(convo.id, hours)]);
   const detailsKnown = missingFields(withPhoneFallback(order ?? {}, convo.waId), requiredFields(businessId)).length === 0;
-  const maxPieces = businesses[businessId].handoff?.maxPieces;
-  const session = createQuoteSession(pricing, knowledgeText(businessId), saved, { detailsKnown, customerText, maxPieces });
+  const bulkMinQty = businesses[businessId].handoff?.bulkMinQty;
+  const session = createQuoteSession(pricing, knowledgeText(businessId), saved, { detailsKnown, customerText, bulkMinQty });
   return {
     session,
     details: (d) => {
@@ -443,6 +453,12 @@ async function loadQuoteSession(
     },
     notes: chatNotes({ order, saved, pricing, summary: convo.summary }),
   };
+}
+
+/** What the ad shows that the customer clicked (ads.yaml ad_details). */
+function adNotes(convo: Conversation, businessId: BusinessId): string | undefined {
+  const ad = businesses[businessId].adDetails[convo.referral?.source_id ?? ''];
+  return ad && JSON.stringify({ customer_came_from_ad: ad });
 }
 
 /** A daily AI limit is reached: only the free checks run, then the holding reply and the owner. */
@@ -458,6 +474,72 @@ async function replyAtLimit(
   if (await windowClosed(adapters, convo.id, t.replyToWamid, 'before_llm', t.texts.at(-1) ?? '')) return 'window_closed';
   const match = { ...limit, phrase: '', language: detectLanguage(t.texts) };
   return replyByRule(adapters, convo, match, t.texts, t.replyToWamid, t.startedAt, opts);
+}
+
+interface Thought {
+  result: AgentResult;
+  session?: QuoteSession;
+  details?: (d?: AgentDecision) => string | undefined;
+}
+
+/** One AI answer. A bulk order (`bulkPieces`) gets no calculator and no saved prices. */
+async function think(
+  adapters: Adapters,
+  convo: Conversation,
+  businessId: BusinessId,
+  history: ChatTurn[],
+  turn: BulkTurn,
+  bulkPieces: number | null,
+): Promise<Thought> {
+  const isBulk = bulkPieces !== null;
+  const loaded = isBulk ? {} : await loadQuoteSession(convo, businessId, turn.texts.join('\n'));
+  const { session, details, notes: savedNotes }: Awaited<ReturnType<typeof loadQuoteSession>> = loaded;
+  const bulkNotes = isBulk && (turn.saved || convo.summary) ? JSON.stringify({ order: turn.saved, summary: convo.summary }) : undefined;
+  const notes = [adNotes(convo, businessId), savedNotes, bulkNotes].filter(Boolean).join('\n');
+  const input = {
+    systemPrompt: systemPrompt(businessId),
+    history,
+    ...(notes && { notes }),
+    ...(isBulk && { correction: bulkInstruction(turn, bulkPieces) }),
+  };
+  const result = await decide(adapters.llm, input, session?.newAttempt);
+  await recordAiUsage(convo.id, result.usage, result.failures.filter((f) => f.kind === 'llm_error').length);
+  return { result, session, details };
+}
+
+/** Pieces the AI asked the calculator about: the largest quantity of each product, added up. */
+function quotedPieces(session: QuoteSession | undefined): number {
+  const most = new Map<string, number>();
+  for (const { input } of session?.calls() ?? []) {
+    const parsed = quoteInputSchema.safeParse(input);
+    if (parsed.success) most.set(parsed.data.product, Math.max(most.get(parsed.data.product) ?? 0, parsed.data.qty ?? 0));
+  }
+  return [...most.values()].reduce((a, b) => a + b, 0);
+}
+
+/**
+ * The AI's answer to this turn. If it shows that the order is a bulk order after all (the customer
+ * only wrote "20"), or no longer one, the answer is not used and the AI is asked once more.
+ */
+async function thinkWithBulk(
+  adapters: Adapters,
+  convo: Conversation,
+  businessId: BusinessId,
+  history: ChatTurn[],
+  turn: BulkTurn,
+): Promise<Thought & { bulkPieces: number | null }> {
+  const asBulk = (pieces: number) => (pieces >= turn.minQty ? pieces : null);
+  const before = asBulk(piecesBefore(turn));
+  const first = await think(adapters, convo, businessId, history, turn, before);
+  if (!first.result.ok) return { ...first, bulkPieces: before };
+  const after = asBulk(piecesAfter(turn, first.result.decision, quotedPieces(first.session)));
+  if ((after === null) === (before === null)) return { ...first, bulkPieces: after };
+
+  const second = await think(adapters, convo, businessId, history, turn, after);
+  const usage = second.result.usage ? addUsage(first.result.usage, second.result.usage) : first.result.usage;
+  if (!second.result.ok) return { ...second, result: { ...second.result, usage }, bulkPieces: after };
+  const final = asBulk(piecesAfter(turn, second.result.decision, quotedPieces(second.session)));
+  return { ...second, result: { ...second.result, usage }, bulkPieces: after ?? final };
 }
 
 export async function replyToCustomer(
@@ -498,25 +580,33 @@ export async function replyToCustomer(
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = toChatTurns(rows);
-  const { session, notes, details } = await loadQuoteSession(convo, businessId, turnTexts.join('\n'));
-  const input = { systemPrompt: systemPrompt(businessId), history, ...(notes && { notes }) };
-  const result = await decide(adapters.llm, input, session?.newAttempt);
-  await recordAiUsage(conversationId, result.usage, result.failures.filter((f) => f.kind === 'llm_error').length);
+  const bulkTurn: BulkTurn = {
+    texts: turnTexts,
+    saved: (await conversations.getOrderDraft(conversationId, rules.order.draft_expiry_hours)) as OrderDraft | null,
+    minQty: businesses[businessId].handoff?.bulkMinQty ?? Infinity,
+    cities: rules.order.cities,
+  };
+  const { result, session, details, bulkPieces } = await thinkWithBulk(adapters, convo, businessId, history, bulkTurn);
   if (!result.ok) {
     const costUsd = result.usage && llmCostUsd(result.usage, rules.cost.llm_rates);
     await safeLog('llm_failed', conversationId, { replyToWamid, reason: result.reason, failures: result.failures, usage: result.usage, costUsd });
-    await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText, details?.());
+    const known = bulkPieces === null ? details?.() : describeBulk({ ...bulkTurn.saved, quantity: bulkPieces });
+    await handOff(adapters, convo, `ai_${result.reason}`, `AI output unusable (${result.reason})`, lastCustomerText, known);
     return 'handed_off';
   }
   if (result.failures.length) await safeLog('llm_retry', conversationId, { replyToWamid, failures: result.failures });
 
-  const outcome = session?.outcome(result.decision);
-  const decision = outcome?.decision ?? result.decision;
+  const bulk = bulkPieces === null ? null : collectBulk(bulkTurn, bulkPieces, result.decision);
+  const outcome = bulk ? undefined : session?.outcome(result.decision);
+  const decision = bulk?.decision ?? outcome?.decision ?? result.decision;
+  const handoffMode = bulk ? `rule:${TOO_MANY_PIECES}` : 'ai_handoff';
+  const orderDetails = bulk ? describeBulk(bulk.order) : details?.(decision);
   // A handoff always sends the canned holding reply, not the AI's own wording: short, never a
   // question the AI will not be around to answer, and never a mention of the owner. One exception,
   // checked in core/quoteSession.ts: a printing-only price while the owner works out the rest.
   const isHandoff = decision.action === 'handoff';
-  const replyText = isHandoff && !outcome?.ownWords ? holdingReply(detectLanguage(turnTexts)) : decision.reply;
+  const language = bulk ? detectChatLanguage(turnTexts, earlierTexts) : detectLanguage(turnTexts);
+  const replyText = isHandoff && !outcome?.ownWords ? holdingReply(language) : decision.reply;
   const meta = {
     action: decision.action,
     attempts: result.attempts,
@@ -532,15 +622,17 @@ export async function replyToCustomer(
     if (await heldByPause(conversationId, replyToWamid, 'before_handoff')) return 'paused';
     if (await isOwnerHandling(conversationId)) return 'dropped';
     await safeLog('ai_handoff', conversationId, { reason: decision.handoffReason, aiReply: decision.reply });
-    await handOff(adapters, convo, 'ai_handoff', decision.handoffReason ?? 'unspecified', lastCustomerText, details?.(decision));
+    if (bulk) await conversations.setOrderDraft(conversationId, bulk.order);
+    await handOff(adapters, convo, handoffMode, decision.handoffReason ?? 'unspecified', lastCustomerText, orderDetails);
     return 'handed_off';
   }
   // Worked out BEFORE sending, saved in the same transaction as the sent message (Phase 6).
-  const plan = await planOrder(convo, decision, turnTexts, outcome?.ordered);
+  const plan: OrderPlan = bulk ? { kind: 'draft', draft: bulk.order } : await planOrder(convo, decision, turnTexts, outcome?.ordered);
   const persist: Persist = async (tx, wamid) => {
     await saveOrder(convo, plan, wamid, tx);
     // An order with a detail still missing keeps its quote for the next try.
-    const quotes = plan.kind === 'incomplete' ? undefined : outcome?.quotes;
+    // A bulk order forgets the quotes: a later "yes" must not confirm a smaller one.
+    const quotes = bulk ? null : plan.kind === 'incomplete' ? undefined : outcome?.quotes;
     if (quotes !== undefined) await conversations.setQuotes(convo.id, businessId, quotes, tx);
   };
   const sent = await deliver(
@@ -549,7 +641,7 @@ export async function replyToCustomer(
     opts,
   );
   if ('outcome' in sent) return sent.outcome;
-  await applyAction(adapters, convo, decision, plan, sent.stored, turnTexts, details?.(decision));
+  await applyAction(adapters, convo, decision, plan, sent.stored, turnTexts, orderDetails, handoffMode);
   if (session && !isHandoff) await refreshSummary(adapters, conversationId);
   return isHandoff ? 'handed_off' : 'sent';
 }

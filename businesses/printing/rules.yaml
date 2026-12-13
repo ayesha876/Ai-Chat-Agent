@@ -46,16 +46,46 @@ routing:
 order:
   # Fields an order needs before it counts as complete (from prompt.md; no address).
   required_fields: [name, phone, city, product, quantity]
+  # A bigger order is saved, and then the chat goes to the owner. The total comes from the calculator.
+  high_value_pkr: 15000
 
 # What goes to the owner before the AI sees it, on top of the shared handoff rules in /rules.yaml:
 # the customer gets the short holding reply, the owner gets an alert.
 handoff:
-  # More pieces than this of one product: no price, the owner takes over (decided by the owner).
-  max_pieces: 20
+  # This many pieces or more in one order (all items together): the bot collects the details
+  # without a price, then the owner takes over.
+  bulk_min_qty: 20
   # WhatsApp message types: photos and designs, videos, files, voice notes.
   media: [image, video, document, audio]
   # Same format as in /rules.yaml: whole words, any case; "unless" words stop the rule.
   rules:
+    # "custom", "logo" and "name" alone are normal printing orders, so they are not in this list.
+    - name: custom_work
+      reason: Custom work (engraving, own size or shape, special product)
+      phrases:
+        - engraving
+        - engrave
+        - engraved
+        - custom work
+        - custom made
+        - custom order
+        - custom product
+        - custom item
+        - custom size
+        - custom sizes
+        - custom shape
+        - custom cut
+        - customized product
+        - customised product
+        - special size
+        - special shape
+        - special order
+        - apni shape
+        - apne shape
+        - size banwana
+        - کسٹم سائز
+        - کسٹم آرڈر
+        - کسٹم کام
     - name: design_charges
       reason: Asks about design work or its charges
       phrases:

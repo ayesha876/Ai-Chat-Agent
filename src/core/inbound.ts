@@ -26,7 +26,7 @@ import type {
 import { handleAdminMessage } from './admin.js';
 import { type InboundGate, inboundGate } from './audience.js';
 import { assignBusiness } from './businessRouter.js';
-import { detectEntrySource, opensFreeWindow } from './entrySource.js';
+import { detectEntrySource, mentionsTikTok, opensFreeWindow } from './entrySource.js';
 import { isInFlight } from './inflight.js';
 import { notifyRateLimited } from './ownerNotices.js';
 import { inboundLimiter } from './rateLimit.js';
@@ -77,6 +77,7 @@ async function handleCustomerMessage(adapters: Adapters, e: CustomerMessageEvent
       const adBusiness = businessForAd(e.referral.source_id);
       if (adBusiness) await assignBusiness(convo, adBusiness, 'ad', tx);
     }
+    if (isNew && !e.referral && mentionsTikTok(e.text)) await conversations.setTikTokSource(convo.id, tx);
     // Phase 5B: ignored numbers and saved contacts are stored but not answered; an ad click
     // always makes the number a customer.
     const gate: InboundGate = isNew

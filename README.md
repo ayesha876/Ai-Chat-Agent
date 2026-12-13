@@ -246,7 +246,7 @@ Create a **Web Service** from this repository.
 - With `NODE_ENV=production`, `DATABASE_CA_CERT` is required: upload Supabase's CA certificate as a Render **Secret File** and set `DATABASE_CA_CERT` to its path (for example `/etc/secrets/supabase-ca.crt`).
 - `--include=dev` is needed because the app runs TypeScript through `tsx`, which is a dev dependency.
 - In Meta's WhatsApp configuration, set the webhook URL to `https://<your-service>.onrender.com/webhook` with your `META_VERIFY_TOKEN` and subscribe to the `messages` field.
-- The CSV order sheet is stored on the service's disk; use a Render persistent disk (or the planned Google Sheets provider) to keep it across deploys.
+- Orders are stored in the database (`orders` table) and the owner gets an alert for each one. Leave `SHEETS_PROVIDER` empty or set it to `database`: with `csv` the live server does not start, because Render erases its disk at every deploy.
 
 ### VPS (later)
 

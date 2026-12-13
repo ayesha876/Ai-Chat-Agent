@@ -13,6 +13,7 @@ import type { OrderRow, SheetsProvider } from '../../src/adapters/sheets/types.j
 import { createApp } from '../../src/app.js';
 import { env } from '../../src/config/env.js';
 import { drainBackground } from '../../src/core/background.js';
+import { alertNewOrders } from '../../src/core/orderAlerts.js';
 import { MAX_ATTEMPTS, writePendingOrders } from '../../src/core/sheetWriter.js';
 import { pool } from '../../src/db/pool.js';
 import * as ordersRepo from '../../src/db/repos/orders.js';
@@ -66,15 +67,17 @@ const onlyNewOrders = () => q("UPDATE orders SET sheet_status = 'written' WHERE 
 beforeAll(async () => {
   ({ graph } = await setup());
   const base = createAdapters();
+  const csvSheet = base.sheets;
+  if (!csvSheet) throw new Error('these tests need SHEETS_PROVIDER=csv');
   const sheets: SheetsProvider = {
-    hasOrder: (id) => base.sheets.hasOrder(id),
+    hasOrder: (id) => csvSheet.hasOrder(id),
     appendOrder: async (row) => {
       if (sheetCtl.failures > 0) {
         sheetCtl.failures--;
         throw new Error('sheet unavailable');
       }
       sheetCtl.appended.push(row);
-      await base.sheets.appendOrder(row);
+      await csvSheet.appendOrder(row);
     },
   };
   const alerts: AlertProvider = {
@@ -197,7 +200,7 @@ describe('sheet writer', () => {
     await says(waId, 'confirm');
     const [row] = await orderRows(waId);
     const order = (await ordersRepo.duePending(new Date(), 50)).find((o) => o.id === Number(row?.id));
-    await adapters.sheets.appendOrder({ ...(await import('../../src/core/sheetWriter.js')).toSheetRow(order!) });
+    await adapters.sheets?.appendOrder({ ...(await import('../../src/core/sheetWriter.js')).toSheetRow(order!) });
     sheetCtl.appended.length = 0;
 
     expect(await writePendingOrders(adapters)).toBe(1);
@@ -257,6 +260,55 @@ describe('sheet writer: owner alert on the last attempt', () => {
     await writePendingOrders(adapters, new Date(Date.now() + 100 * HOUR_MS)); // alert channel back
     expect((await orderRows(waId))[0]).toMatchObject({ sheet_status: 'failed' });
     expect(alertTexts.filter((t) => t.startsWith(`Order #${row?.id} could not be written`))).toHaveLength(1);
+  });
+});
+
+describe('owner alert for every completed order', () => {
+  const newOrderAlerts = () => alertTexts.filter((t) => t.startsWith('Naya order #'));
+  beforeEach(() => q('UPDATE orders SET owner_alerted_at = now() WHERE owner_alerted_at IS NULL'));
+
+  it('one alert per order, also without any sheet', async () => {
+    const waId = nextCustomer();
+    llm.queue.push(complete());
+    await says(waId, 'confirm');
+    const [row] = await orderRows(waId);
+    const noSheet = { ...adapters, sheets: null };
+
+    expect(await writePendingOrders(noSheet)).toBe(0);
+    // Two servers run for a moment during a deploy: still one alert.
+    expect((await Promise.all([alertNewOrders(noSheet), alertNewOrders(noSheet)])).sort()).toEqual([0, 1]);
+    expect(await alertNewOrders(noSheet, new Date(Date.now() + HOUR_MS))).toBe(0);
+    expect(newOrderAlerts()).toHaveLength(1);
+    expect(newOrderAlerts()[0]).toContain(`Naya order #${row?.id} (`);
+    expect(newOrderAlerts()[0]).toContain('Address: House 21, Street 4, Johar Town, Lahore');
+    expect(newOrderAlerts()[0]).toContain(`WhatsApp chat: ${waId}`);
+    expect((await orderRows(waId))[0]).toMatchObject({ sheet_status: 'pending', owner_alerted_at: expect.any(Date) });
+  });
+
+  it('a failed alert is tried again until it goes out', async () => {
+    const waId = nextCustomer();
+    llm.queue.push(complete());
+    await says(waId, 'confirm');
+    const realSend = adapters.alerts.sendText;
+    adapters.alerts.sendText = async () => {
+      throw new Error('alert channel down');
+    };
+    try {
+      for (let i = 0; i < 12; i++) expect(await alertNewOrders(adapters, new Date(Date.now() + i * HOUR_MS))).toBe(0);
+    } finally {
+      adapters.alerts.sendText = realSend;
+    }
+    expect((await orderRows(waId))[0]).toMatchObject({ owner_alerted_at: null, alert_attempts: 12 });
+    expect(await alertNewOrders(adapters)).toBe(0); // waits before the next try
+    expect(await alertNewOrders(adapters, new Date(Date.now() + 13 * HOUR_MS))).toBe(1);
+    expect(newOrderAlerts()).toHaveLength(1);
+  });
+
+  it('no "new order" alert while details are missing', async () => {
+    llm.queue.push(complete({ name: 'Ali', quantity: 1 }));
+    await says(nextCustomer(), 'confirm');
+    expect(await alertNewOrders(adapters)).toBe(0);
+    expect(newOrderAlerts()).toEqual([]);
   });
 });
 

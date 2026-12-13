@@ -172,11 +172,11 @@ describe('ad referrals and entry source', () => {
     expect(await convo(waId)).toMatchObject({ entry_source: 'ig' });
   });
 
-  it('TikTok-style message (no referral): organic, no free window', async () => {
+  it('TikTok-style message (no referral): source tiktok, no free window', async () => {
     const waId = nextCustomer();
     await postSigned(app, P.customerText(ids, { from: waId, name: 'X', body: 'Hi, I saw your ad on TikTok' }));
     await settle(adapters);
-    expect(await convo(waId)).toMatchObject({ entry_source: 'organic', referral: null, free_window_expires_at: null });
+    expect(await convo(waId)).toMatchObject({ entry_source: 'tiktok', referral: null, free_window_expires_at: null });
   });
 });
 

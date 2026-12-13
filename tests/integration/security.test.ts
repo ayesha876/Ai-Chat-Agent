@@ -46,6 +46,9 @@ const chat = async (waId: string) => {
   return { ...c, id: Number(c.id) };
 };
 
+/** Calls and tokens as the daily limits see them. */
+const usedToday = (calls: number, tokens: number) => ({ calls, inputTokens: tokens, outputTokens: 0, cachedTokens: 0, costUsd: 0 });
+
 beforeAll(async () => {
   ({ graph } = await setup());
   const base = createAdapters();
@@ -174,7 +177,7 @@ describe('daily AI limits', () => {
     await q('DELETE FROM llm_usage');
     await refreshSummary(adapters, id);
     expect(await llmUsage.callsToday(id, new Date(), rules.admin.timezone)).toBe(1);
-    await llmUsage.record(id, limits.ai_calls_per_customer_per_day, 0);
+    await llmUsage.record(id, usedToday(limits.ai_calls_per_customer_per_day, 0));
     await refreshSummary(adapters, id);
     expect(summarize).toHaveBeenCalledTimes(1);
   });
@@ -197,7 +200,7 @@ describe('daily AI limits', () => {
   it('one customer at the limit goes to the owner, the others are still answered', async () => {
     const waId = nextNumber();
     await says(waId, 'P-09 tray ka rate?');
-    await llmUsage.record((await chat(waId)).id, limits.ai_calls_per_customer_per_day, 10);
+    await llmUsage.record((await chat(waId)).id, usedToday(limits.ai_calls_per_customer_per_day, 10));
     llm.inputs = [];
     expect(await says(waId, 'aur K-12 kitne ka hai?')).toBe(HOLD.roman_urdu);
     expect(llm.inputs).toEqual([]);
@@ -209,7 +212,7 @@ describe('daily AI limits', () => {
   it("yesterday's calls do not count", async () => {
     const waId = nextNumber();
     await says(waId, 'P-09 tray ka rate?');
-    await llmUsage.record((await chat(waId)).id, 1000, limits.ai_tokens_per_day);
+    await llmUsage.record((await chat(waId)).id, usedToday(1000, limits.ai_tokens_per_day));
     await q("UPDATE llm_usage SET created_at = now() - interval '25 hours'");
     expect(await says(waId, 'aur K-12 kitne ka hai?')).toBe('Ji, bataiye.');
   });
@@ -217,12 +220,12 @@ describe('daily AI limits', () => {
   it('all chats together: one alert at 80%, and at 100% the AI stops', async () => {
     const [a, b, c] = [nextNumber(), nextNumber(), nextNumber()];
     await says(a, 'P-09 tray ka rate?');
-    await llmUsage.record((await chat(a)).id, 1, limits.ai_tokens_per_day * 0.8);
+    await llmUsage.record((await chat(a)).id, usedToday(1, limits.ai_tokens_per_day * 0.8));
     expect(await says(b, 'P-09 tray ka rate?')).toBe('Ji, bataiye.');
     expect(await says(b, 'aur K-12 kitne ka hai?')).toBe('Ji, bataiye.');
     expect(alerts).toEqual([expect.stringContaining('80%')]);
 
-    await llmUsage.record((await chat(a)).id, 1, limits.ai_tokens_per_day * 0.2);
+    await llmUsage.record((await chat(a)).id, usedToday(1, limits.ai_tokens_per_day * 0.2));
     llm.inputs = [];
     const classify = vi.spyOn(adapters.classifier, 'classify');
     expect(await says(c, 'salam, kya haal hai')).toBe(HOLD.roman_urdu);

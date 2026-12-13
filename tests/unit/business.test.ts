@@ -124,6 +124,8 @@ const NO_FILTER_NEEDED: Readonly<Record<string, string>> = {
   'conversations.findById': ONE_CHAT,
   'conversations.markBusinessAsked': ONE_CHAT,
   'conversations.setReferral': ONE_CHAT,
+  'conversations.setTikTokSource': ONE_CHAT,
+  'conversations.releaseAbandonedDraft': ONE_CHAT,
   'conversations.setFreeWindowExpiry': ONE_CHAT,
   'conversations.setMode': ONE_CHAT,
   'conversations.handOffIfAi': ONE_CHAT,
@@ -146,6 +148,7 @@ const NO_FILTER_NEEDED: Readonly<Record<string, string>> = {
   'messageCosts.serviceCountThisMonth': "Meta's free tier is per phone number, shared by both businesses",
   'orders.duePending': ALL_CHATS,
   'orders.markWritten': ONE_CHAT,
+  'orders.markAlerted': ONE_CHAT,
   'orders.recordFailure': ONE_CHAT,
   'orders.lastCompletedAt': ONE_CHAT,
 };

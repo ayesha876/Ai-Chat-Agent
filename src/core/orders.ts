@@ -11,7 +11,7 @@
  *   notifyOrder() after commit: owner alert for an order the AI closed too early
  */
 import type { Adapters } from '../adapters/index.js';
-import { requiredFields } from '../business/registry.js';
+import { businesses, requiredFields } from '../business/registry.js';
 import { rules } from '../config/rules.js';
 import type { Db } from '../db/pool.js';
 import * as conversations from '../db/repos/conversations.js';
@@ -19,7 +19,9 @@ import type { Conversation } from '../db/repos/conversations.js';
 import { logEvent } from '../db/repos/eventLog.js';
 import * as ordersRepo from '../db/repos/orders.js';
 import { logger } from '../logger.js';
+import { pricingOf } from '../pricing/store.js';
 import type { AgentDecision } from './agentOutput.js';
+import { catalogValue, readCatalog } from './catalogValue.js';
 import {
   type OrderDraft,
   type OrderField,
@@ -30,17 +32,30 @@ import {
   missingFields,
   withPhoneFallback,
 } from './orderExtraction.js';
+import { knowledgeText } from './prompt.js';
 
 export type OrderOutcome = 'none' | 'draft_updated' | 'completed' | 'incomplete';
 
 export type OrderPlan =
   | { kind: 'none' }
   | { kind: 'draft'; draft: OrderDraft }
-  | { kind: 'complete'; order: OrderDraft }
+  /** `highValue`: the order is, or can be, above the business's limit, so the owner takes over. */
+  | { kind: 'complete'; order: OrderDraft; highValue?: number }
   | { kind: 'incomplete'; order: OrderDraft; missing: OrderField[] };
 
 const NONE: OrderPlan = { kind: 'none' };
 const sameDraft = (a: OrderDraft, b: OrderDraft) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The order's value: from the price calculator, or else from the catalogue prices. */
+function withValue(convo: Conversation, order: OrderDraft): { order: OrderDraft; highValue?: number } {
+  const id = convo.businessId;
+  if (!id) return { order };
+  const value = pricingOf[id] ? null : catalogValue(order, readCatalog(knowledgeText(id)));
+  const valued = value && value.exact !== null ? { ...order, quoted_total: value.exact } : order;
+  const limit = businesses[id].highValuePkr;
+  const amount = valued.quoted_total ?? value?.most ?? 0;
+  return { order: valued, ...(limit !== null && amount > limit && { highValue: amount }) };
+}
 
 /** What this AI reply means for the order. Reads the current draft; writes nothing. */
 export async function planOrder(
@@ -64,10 +79,10 @@ export async function planOrder(
     return sameDraft(merged, existing) ? NONE : { kind: 'draft', draft: merged };
   }
   // Printing details of an earlier, unfinished order must not survive into this one.
-  const { print_type: _type, print_size: _size, quoted_total: _total, ...details } = merged;
+  const { print_type: _type, print_size: _size, quoted_total: _total, with_owner: _old, ...details } = merged;
   const order = withPhoneFallback(mergeDrafts(details, ordered), convo.waId);
   const missing = missingFields(order, requiredFields(convo.businessId));
-  return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', order };
+  return missing.length > 0 ? { kind: 'incomplete', order, missing } : { kind: 'complete', ...withValue(convo, order) };
 }
 
 /**
