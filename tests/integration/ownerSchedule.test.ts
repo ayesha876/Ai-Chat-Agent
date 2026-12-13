@@ -174,7 +174,7 @@ describe('unfinished order', () => {
     const { id } = await convo(waId);
     await q(
       `INSERT INTO messages (conversation_id, wamid, direction, sender, type, body, sent_at)
-       VALUES ($1, $2, 'in', 'customer', 'text', 'House 5', now())`,
+       VALUES ($1, $2, 'in', 'customer', 'text', 'House 5', now() + interval '1 minute')`, // later than the reply, even if the clocks differ
       [id, P.newWamid()],
     );
     expect(await notifyAbandonedOrders(adapters, later(61))).toBe(0);
