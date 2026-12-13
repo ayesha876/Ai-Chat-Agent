@@ -54,11 +54,12 @@ import { TOO_MANY_PIECES, type TurnMessage, matchBusinessRule, matchMedia } from
 import { describeOrder } from './handoffDetails.js';
 import { handOff } from './mode.js';
 import { currentTurn, decideNoReply } from './noReply.js';
+import { type OrderCheck, orderCheck } from './orderConfirm.js';
 import { type OrderDraft, fromModelOrder, mergeDrafts, missingFields, withPhoneFallback } from './orderExtraction.js';
 import { type OrderPlan, notifyOrder, planOrder, saveOrder } from './orders.js';
 import { notifyWindowClosed } from './ownerNotices.js';
 import { knowledgeText, systemPrompt } from './prompt.js';
-import { type QuoteSession, chatNotes, createQuoteSession } from './quoteSession.js';
+import { type AttemptGuard, type QuoteSession, chatNotes, createQuoteSession } from './quoteSession.js';
 import { type RuleMatch, matchHandoffRule } from './ruleEngine.js';
 import { MAX_UNSUMMARIZED, refreshSummary } from './summary.js';
 import { WINDOW_CLOSED_CODE, isServiceWindowOpen } from './windows.js';
@@ -490,13 +491,39 @@ interface Thought {
   details?: (d?: AgentDecision) => string | undefined;
 }
 
+/** A customer turn with the rules for completing its order. */
+interface ReplyTurn extends BulkTurn {
+  order: OrderCheck;
+}
+
+async function checkOrder(convo: Conversation, businessId: BusinessId, texts: readonly string[], saved: OrderDraft | null): Promise<OrderCheck> {
+  const missing = missingFields(withPhoneFallback(saved ?? {}, convo.waId), requiredFields(businessId));
+  const orderedAt = await lastCompletedAt(convo.id);
+  const hasRecentOrder = orderedAt !== null && Date.now() - orderedAt.getTime() < rules.order.draft_expiry_hours * 3_600_000;
+  return orderCheck({ texts, saved, detailsKnown: missing.length === 0 && Boolean(saved?.product), hasRecentOrder });
+}
+
+/** Checks every draft: the calculator's own rules, or only the order rules for a business without one. */
+function attemptGuard(session: QuoteSession | undefined, order: OrderCheck): AttemptGuard {
+  const own = session?.newAttempt();
+  return {
+    ...(own?.tool && { tool: own.tool }),
+    check(draft) {
+      const decision = order.settle(draft);
+      if (own) return own.check(decision);
+      const problem = order.problem(decision);
+      return problem ? [problem] : [];
+    },
+  };
+}
+
 /** One AI answer. A bulk order (`bulkPieces`) gets no calculator and no saved prices. */
 async function think(
   adapters: Adapters,
   convo: Conversation,
   businessId: BusinessId,
   history: ChatTurn[],
-  turn: BulkTurn,
+  turn: ReplyTurn,
   bulkPieces: number | null,
 ): Promise<Thought> {
   const isBulk = bulkPieces !== null;
@@ -510,7 +537,7 @@ async function think(
     ...(notes && { notes }),
     ...(isBulk && { correction: bulkInstruction(turn, bulkPieces) }),
   };
-  const result = await decide(adapters.llm, input, session?.newAttempt);
+  const result = await decide(adapters.llm, input, isBulk ? undefined : () => attemptGuard(session, turn.order));
   await recordAiUsage(convo.id, result.usage, result.failures.filter((f) => f.kind === 'llm_error').length);
   return { result, session, details };
 }
@@ -534,7 +561,7 @@ async function thinkWithBulk(
   convo: Conversation,
   businessId: BusinessId,
   history: ChatTurn[],
-  turn: BulkTurn,
+  turn: ReplyTurn,
 ): Promise<Thought & { bulkPieces: number | null }> {
   const asBulk = (pieces: number) => (pieces >= turn.minQty ? pieces : null);
   const before = asBulk(piecesBefore(turn));
@@ -588,9 +615,12 @@ export async function replyToCustomer(
 
   await showTyping(adapters, conversationId, replyToWamid);
   const history = withStandardCodes(toChatTurns(rows), businessId);
-  const bulkTurn: BulkTurn = {
+  const savedOrder = (await conversations.getOrderDraft(conversationId, rules.order.draft_expiry_hours)) as OrderDraft | null;
+  const order = await checkOrder(convo, businessId, turnTexts, savedOrder);
+  const bulkTurn: ReplyTurn = {
+    order,
     texts: turnTexts,
-    saved: (await conversations.getOrderDraft(conversationId, rules.order.draft_expiry_hours)) as OrderDraft | null,
+    saved: savedOrder,
     minQty: businesses[businessId].handoff?.bulkMinQty ?? Infinity,
     cities: rules.order.cities,
   };
@@ -604,9 +634,10 @@ export async function replyToCustomer(
   }
   if (result.failures.length) await safeLog('llm_retry', conversationId, { replyToWamid, failures: result.failures });
 
-  const bulk = bulkPieces === null ? null : collectBulk(bulkTurn, bulkPieces, result.decision);
-  const outcome = bulk ? undefined : session?.outcome(result.decision);
-  const decision = bulk?.decision ?? outcome?.decision ?? result.decision;
+  const settled = order.settle(result.decision);
+  const bulk = bulkPieces === null ? null : collectBulk(bulkTurn, bulkPieces, settled);
+  const outcome = bulk ? undefined : session?.outcome(settled);
+  const decision = bulk?.decision ?? outcome?.decision ?? settled;
   const handoffMode = bulk ? `rule:${TOO_MANY_PIECES}` : 'ai_handoff';
   const orderDetails = bulk ? describeBulk(bulk.order) : details?.(decision);
   // A handoff always sends the canned holding reply, not the AI's own wording: short, never a

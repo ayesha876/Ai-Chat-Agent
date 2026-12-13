@@ -44,7 +44,7 @@ export async function decide(llm: LLMProvider, input: CompletionInput, newAttemp
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const guard = newAttempt?.();
-      const completion = await llm.complete({ ...input, ...(guard && { tool: guard.tool }), ...(correction && { correction }) });
+      const completion = await llm.complete({ ...input, ...(guard?.tool && { tool: guard.tool }), ...(correction && { correction }) });
       warnIfPromptTooBig(completion.usage);
       usage = usage ? addUsage(usage, completion.usage) : completion.usage;
       const parsed = parseAgentOutput(completion.text);

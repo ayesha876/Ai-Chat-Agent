@@ -159,6 +159,24 @@ describe('orders outbox: saved with the confirmation', () => {
     expect(alertTexts.some((t) => t.includes('is missing: city, address'))).toBe(true);
   });
 
+  it('details and order in one message: the customer confirms first, and "hn" / "ok" afterwards adds no second order', async () => {
+    const waId = nextCustomer();
+    const ask = JSON.stringify({ reply: 'Hair Oil x2, Lahore. Kya sab theek hai?', action: 'reply', order: FULL });
+    llm.queue.push(complete(), ask);
+    await says(waId, '2 Hair Oil chahiye. Sana Tariq, 0333-7654321, Lahore, House 21, Street 4, Johar Town');
+    expect(texts(waId).map((o) => o.body)).toEqual(['Hair Oil x2, Lahore. Kya sab theek hai?']);
+    expect(await orderRows(waId)).toHaveLength(0);
+
+    llm.queue.push(complete());
+    await says(waId, 'hn');
+    expect(await orderRows(waId)).toHaveLength(1);
+
+    llm.queue.push(complete(FULL, 'Ji, order note hai.'));
+    await says(waId, 'hn');
+    expect(await orderRows(waId)).toHaveLength(1);
+    expect(texts(waId).at(-1)?.body).toBe('Ji, order note hai.');
+  });
+
   it('the same confirmation can never create two orders', async () => {
     const waId = nextCustomer();
     llm.queue.push(complete());

@@ -11,6 +11,7 @@ import { type Quote, type QuoteOk, quoteInputSchema } from '../pricing/engine.js
 import { checkReplyPrices } from '../pricing/guard.js';
 import { type QuoteCall, type QuoteTool, createQuoteTool, quoteWithinLimit } from '../pricing/tool.js';
 import type { AgentDecision } from './agentOutput.js';
+import { onlyConfirms } from './orderConfirm.js';
 import { type OrderDraft, fromModelOrder } from './orderExtraction.js';
 
 const MAX_SAVED_QUOTES = 3;
@@ -35,7 +36,8 @@ export interface TurnOutcome {
 }
 
 export interface AttemptGuard {
-  tool: LlmTool;
+  /** The price calculator, for a business that has one. */
+  tool?: LlmTool;
   /** What is wrong with this draft; empty = it may be used. */
   check(decision: AgentDecision): string[];
 }
@@ -82,17 +84,6 @@ export interface CustomerTurn {
   /** This many pieces or more go to the owner, without a price. */
   bulkMinQty?: number;
 }
-
-/** A message of only these words confirms the order as it is; anything else may change it. */
-const CONFIRMING_WORDS = new Set(
-  (
-    'yes yeah yep ok okay confirm confirmed it the order please pls done sure fine good correct right thanks thank you ' +
-    'yess yup ya oder sab sb hy hn hnn hnji hanji haanji jii kardo kardein kardain ' +
-    'ji jee g haan han haa theek thik hai sahi kar kr karo karein dein den do dain krdo krdein bilkul acha accha shukriya bhai final ' +
-    'جی ہاں ٹھیک ہے کر دیں کنفرم آرڈر بالکل شکریہ صحیح'
-  ).split(' '),
-);
-const onlyConfirms = (text: string): boolean => (text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).every((w) => CONFIRMING_WORDS.has(w));
 
 const claimsPrice = (order: AgentDecision['order']): string[] => checkReplyPrices(fromModelOrder(order).product ?? '', [], '');
 
