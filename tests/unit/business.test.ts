@@ -20,12 +20,11 @@ describe('business registry', () => {
   it('loads both businesses from businesses/', () => {
     expect(businesses.wood).toMatchObject({ brandName: 'Test Store', aiEnabled: true });
     expect(businesses.wood.requiredFields).toEqual(['name', 'phone', 'city', 'address', 'quantity']);
-    // Printing stays with the owner until its agent is built and tested (P3).
-    expect(businesses.printing).toMatchObject({ brandName: 'Printing Services', aiEnabled: false });
+    expect(businesses.printing).toMatchObject({ brandName: 'Printing Services', aiEnabled: true });
   });
 
   it('refuses an invalid config and names the file and field', () => {
-    const typo = configWith('printing/rules.yaml', (t) => t.replace('ai_enabled: false', 'ai_enabled: maybe'));
+    const typo = configWith('printing/rules.yaml', (t) => t.replace('ai_enabled: true', 'ai_enabled: maybe'));
     expect(() => loadBusinesses(typo)).toThrow(/printing.rules\.yaml[\s\S]*ai_enabled/);
     const unknown = configWith('wood/rules.yaml', (t) => `${t}\nprices: 5\n`);
     expect(() => loadBusinesses(unknown)).toThrow(/wood.rules\.yaml[\s\S]*prices/);

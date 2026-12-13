@@ -103,6 +103,7 @@ beforeAll(async () => {
   };
   app = createApp(adapters);
   (businesses.printing.adIds as Set<string>).add(PRINTING_AD);
+  (businesses.printing as { aiEnabled: boolean }).aiEnabled = false; // these tests cover a business whose AI is off
   (businesses.wood.adIds as Set<string>).add(WOOD_AD);
 });
 afterAll(async () => {
@@ -133,7 +134,7 @@ describe('routing a new chat', () => {
     expect((await events(waId, 'reply_sent'))[0]?.business_id).toBe('wood');
   });
 
-  it('printing keyword: holding reply and the owner, never the wood AI (printing AI is off until P3)', async () => {
+  it('printing keyword: holding reply and the owner, never the wood AI (printing AI off)', async () => {
     const waId = nextNumber();
     await says(waId, 'bhai shirt par DTF karwana hai');
     expect(llm.inputs).toEqual([]);

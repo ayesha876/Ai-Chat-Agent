@@ -70,10 +70,9 @@ beforeAll(async () => {
     },
   };
   app = createApp(adapters);
-  (businesses.printing as { aiEnabled: boolean }).aiEnabled = true; // still off in rules.yaml
+  (businesses.printing as { aiEnabled: boolean }).aiEnabled = true;
 });
 afterAll(async () => {
-  (businesses.printing as { aiEnabled: boolean }).aiEnabled = false;
   await drainBackground();
   await graph?.close();
   await pool.end();

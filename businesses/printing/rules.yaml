@@ -4,8 +4,8 @@
 brand_name: Printing Services
 
 # false = the AI does not answer this business's chats: holding reply, then the owner.
-# Stays false until the printing agent is built and tested (phase P3).
-ai_enabled: false
+# Turned on by the owner on 2026-12-13 for the live test chats on Meta's test number.
+ai_enabled: true
 
 routing:
   uses_product_codes: false
