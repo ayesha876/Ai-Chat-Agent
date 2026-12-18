@@ -126,6 +126,21 @@ export function adminPage(cfg: PageConfig): string {
 <p id="create-status" class="status" role="status"></p>
 </form>
 </section>
+<section aria-labelledby="send-h">
+<h2 id="send-h">5. Send test message</h2>
+<p class="muted">Sends a text message from the phone number of the account shown above.</p>
+<form id="send-form" novalidate>
+<label for="s-to">Recipient number</label>
+<input id="s-to" name="to" required inputmode="numeric" maxlength="15" pattern="[1-9][0-9]{7,14}" placeholder="923001234567" autocomplete="off">
+<p class="muted">Digits only, with the country code. No + and no leading 0.</p>
+<label for="s-text">Message</label>
+<textarea id="s-text" name="text" required maxlength="1000" placeholder="Hello! This is a test message."></textarea>
+<p class="muted"><span id="s-count">0</span> / 1000 characters</p>
+<p><button id="send" type="submit">Send</button></p>
+<p id="send-status" class="status" role="status"></p>
+<p class="muted">"Sent" means Meta accepted the message. Free text reaches only numbers that wrote to us in the last 24 hours (and, on the test number, numbers in its allowed list).</p>
+</form>
+</section>
 </main>`,
     true,
   );
@@ -281,6 +296,27 @@ export const ADMIN_SCRIPT = `'use strict';
       if (tbody.rows.length === 1 && tbody.rows[0].cells.length === 1) tbody.replaceChildren();
       addRow(tbody, t, ['name', 'category', 'language', 'status'], ['status'], true);
       $('create-form').reset();
+    } catch (e) { setStatus(status, e.message, 'error'); }
+    finally { button.disabled = false; }
+  });
+
+  var sendText = $('s-text');
+  sendText.addEventListener('input', function () { $('s-count').textContent = String(sendText.value.length); });
+
+  $('send-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    var status = $('send-status');
+    var button = $('send');
+    var payload = { to: $('s-to').value.trim(), text: sendText.value.trim() };
+    if (!/^[1-9][0-9]{7,14}$/.test(payload.to)) { setStatus(status, 'Number: digits only with the country code (e.g. 923001234567).', 'error'); return; }
+    if (!payload.text) { setStatus(status, 'Enter the message text.', 'error'); return; }
+    button.disabled = true;
+    setStatus(status, 'Sending…');
+    try {
+      var r = await api('/admin/whatsapp/send', { method: 'POST', body: JSON.stringify(payload) });
+      setStatus(status, 'Sent ✅ Message ID: ' + r.messageId, 'ok');
+      sendText.value = '';
+      $('s-count').textContent = '0';
     } catch (e) { setStatus(status, e.message, 'error'); }
     finally { button.disabled = false; }
   });

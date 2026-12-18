@@ -141,6 +141,7 @@ export function createApp(adapters: Adapters): express.Express {
       graphVersion: env.META_GRAPH_VERSION,
       envWabaId: env.META_WABA_ID,
       envAccessToken: env.META_ACCESS_TOKEN,
+      envPhoneNumberId: env.META_PHONE_NUMBER_ID,
       secureCookie: env.NODE_ENV === 'production',
     },
     graph: new GraphAdmin({

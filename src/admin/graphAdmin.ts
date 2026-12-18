@@ -1,6 +1,6 @@
 /**
  * Graph API calls of the admin page: Embedded Signup code exchange, app subscription,
- * phone numbers and message templates of a WhatsApp Business Account.
+ * phone numbers and message templates of a WhatsApp Business Account, and a test text message.
  * Tokens travel only in the Authorization header (or, for the code exchange, in the
  * request to Meta) and never appear in an error message.
  */
@@ -165,5 +165,20 @@ export class GraphAdmin {
     const parsed = z.object({ id: z.string(), status: z.string().default('PENDING') }).safeParse(body);
     if (!parsed.success) throw new AdminGraphError('Unexpected answer from Meta after creating the template.', 502);
     return parsed.data;
+  }
+
+  /** A plain text message (no link preview). Meta accepting it does not mean it was delivered. */
+  async sendText(phoneNumberId: string, token: string, to: string, text: string): Promise<{ messageId: string }> {
+    const body = await this.withToken('POST', token, this.url(`${phoneNumberId}/messages`), {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      type: 'text',
+      text: { preview_url: false, body: text },
+    });
+    const parsed = z.object({ messages: z.array(z.object({ id: z.string().min(1) })) }).safeParse(body);
+    const messageId = parsed.success ? parsed.data.messages[0]?.id : undefined;
+    if (!messageId) throw new AdminGraphError('Meta did not return a message ID.', 502);
+    return { messageId };
   }
 }

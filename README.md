@@ -125,7 +125,7 @@ npm run dev      # development, auto reload
 npm start        # normal start
 ```
 
-The server listens on `PORT` (default 3000) and exposes `GET /health`, `GET/POST /webhook`, the public `GET /privacy` and `GET /data-deletion` pages Meta needs for Live mode, and the password-protected `GET /admin/whatsapp` page (Embedded Signup, phone numbers, message templates; off until `ADMIN_PASSWORD` has 12+ characters).
+The server listens on `PORT` (default 3000) and exposes `GET /health`, `GET/POST /webhook`, the public `GET /privacy` and `GET /data-deletion` pages Meta needs for Live mode, and the password-protected `GET /admin/whatsapp` page (Embedded Signup, phone numbers, message templates, send a test text message; off until `ADMIN_PASSWORD` has 12+ characters).
 
 ### Simulator
 

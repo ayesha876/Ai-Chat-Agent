@@ -4,6 +4,7 @@ import {
   deriveKey,
   isValidSession,
   LoginLimiter,
+  SendLimiter,
   openToken,
   passwordMatches,
   SESSION_TTL_MS,
@@ -78,6 +79,31 @@ describe('login limiter', () => {
     expect(limiter.waitMinutes('ip', 0)).toBeGreaterThan(0);
     limiter.clear('ip');
     expect(limiter.waitMinutes('ip', 0)).toBe(0);
+  });
+});
+
+describe('send limiter', () => {
+  it('allows 10 messages per IP in 10 minutes', () => {
+    const limiter = new SendLimiter();
+    for (let i = 0; i < 10; i++) expect(limiter.take('1.1.1.1', 0)).toBe(0);
+    expect(limiter.take('1.1.1.1', 60_000)).toBe(9);
+    expect(limiter.take('2.2.2.2', 60_000)).toBe(0);
+    expect(limiter.take('1.1.1.1', 10 * 60_000)).toBe(0);
+  });
+
+  it('allows 30 messages an hour for everyone together', () => {
+    const limiter = new SendLimiter();
+    for (let i = 0; i < 30; i++) expect(limiter.take(`10.0.0.${i}`, 0)).toBe(0);
+    expect(limiter.take('192.168.1.1', 1_000)).toBeGreaterThan(0);
+    expect(limiter.take('192.168.1.1', 60 * 60_000)).toBe(0);
+  });
+
+  it('does not count a refused message', () => {
+    const limiter = new SendLimiter(1, 60_000, 100, 60_000);
+    expect(limiter.take('ip', 0)).toBe(0);
+    expect(limiter.take('ip', 1)).toBeGreaterThan(0);
+    expect(limiter.take('ip', 1)).toBeGreaterThan(0);
+    expect(limiter.take('ip', 60_000)).toBe(0);
   });
 });
 

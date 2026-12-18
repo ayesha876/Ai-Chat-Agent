@@ -103,6 +103,52 @@ export class LoginLimiter {
   }
 }
 
+const SEND_PER_IP = 10;
+const SEND_IP_WINDOW_MS = 10 * 60_000;
+const SEND_TOTAL = 30;
+const SEND_TOTAL_WINDOW_MS = 60 * 60_000;
+const SEND_MAX_TRACKED_IPS = 1000;
+
+/**
+ * Test messages per IP and for all IPs together. In memory (one server), bounded and pruned.
+ * Only messages that are allowed are counted.
+ */
+export class SendLimiter {
+  private readonly sent = new Map<string, readonly number[]>();
+  private allSent: readonly number[] = [];
+
+  constructor(
+    private readonly perIp = SEND_PER_IP,
+    private readonly ipWindowMs = SEND_IP_WINDOW_MS,
+    private readonly total = SEND_TOTAL,
+    private readonly totalWindowMs = SEND_TOTAL_WINDOW_MS,
+  ) {}
+
+  private static wait(times: readonly number[], max: number, windowMs: number, now: number): number {
+    if (times.length < max) return 0;
+    const oldest = times[times.length - max] ?? now;
+    return Math.max(1, Math.ceil((oldest + windowMs - now) / 60_000));
+  }
+
+  /** Minutes to wait (nothing counted), or 0 when the message may go (and it is counted). */
+  take(ip: string, now: number): number {
+    const mine = (this.sent.get(ip) ?? []).filter((at) => now - at < this.ipWindowMs);
+    const all = this.allSent.filter((at) => now - at < this.totalWindowMs);
+    const wait = Math.max(
+      SendLimiter.wait(mine, this.perIp, this.ipWindowMs, now),
+      SendLimiter.wait(all, this.total, this.totalWindowMs, now),
+    );
+    this.allSent = wait ? all : [...all, now];
+    this.sent.delete(ip); // re-insert so the map stays ordered oldest -> newest
+    this.sent.set(ip, wait ? mine : [...mine, now]);
+    for (const [key, times] of this.sent) {
+      if (this.sent.size <= SEND_MAX_TRACKED_IPS && times.some((at) => now - at < this.ipWindowMs)) break;
+      this.sent.delete(key);
+    }
+    return wait;
+  }
+}
+
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 

@@ -3,7 +3,8 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { AdminGraphError } from '../../src/admin/graphAdmin.js';
 import { type AdminConfig, type AdminDeps, registerAdminRoutes } from '../../src/admin/routes.js';
-import { deriveKey, openToken } from '../../src/admin/security.js';
+import { deriveKey, openToken, sealToken, SendLimiter } from '../../src/admin/security.js';
+import { logger } from '../../src/logger.js';
 import type { WhatsappAccount } from '../../src/db/repos/whatsappAccounts.js';
 
 const PASSWORD = 'a-long-admin-password';
@@ -20,10 +21,11 @@ const baseConfig: AdminConfig = {
   graphVersion: 'v26.0',
   envWabaId: '200000000000001',
   envAccessToken: ENV_TOKEN,
+  envPhoneNumberId: '100000000000001',
   secureCookie: false,
 };
 
-function setup(overrides: Partial<AdminConfig> = {}, saved: WhatsappAccount[] = []) {
+function setup(overrides: Partial<AdminConfig> = {}, saved: WhatsappAccount[] = [], sendLimiter?: SendLimiter) {
   const store = [...saved];
   const graph = {
     exchangeCode: vi.fn(async () => BUSINESS_TOKEN),
@@ -35,6 +37,7 @@ function setup(overrides: Partial<AdminConfig> = {}, saved: WhatsappAccount[] = 
       { id: '5', name: 'hello_world', category: 'UTILITY', language: 'en_US', status: 'APPROVED' },
     ]),
     createTemplate: vi.fn(async () => ({ id: '77', status: 'PENDING' })),
+    sendText: vi.fn(async () => ({ messageId: 'wamid.TEST123' })),
   };
   const accounts = {
     save: vi.fn(async (a: WhatsappAccount) => {
@@ -42,7 +45,7 @@ function setup(overrides: Partial<AdminConfig> = {}, saved: WhatsappAccount[] = 
     }),
     latest: vi.fn(async () => store[0] ?? null),
   };
-  const deps: AdminDeps = { config: { ...baseConfig, ...overrides }, graph, accounts };
+  const deps: AdminDeps = { config: { ...baseConfig, ...overrides }, graph, accounts, sendLimiter };
   const app = express();
   registerAdminRoutes(app, deps);
   return { app, graph, accounts, store };
@@ -285,6 +288,117 @@ describe('create template', () => {
   });
 });
 
+function postSend(app: express.Express, cookie: string, body: unknown, origin = 'http://localhost') {
+  return request(app).post('/admin/whatsapp/send').set('Cookie', cookie).set('Host', 'localhost').set('Origin', origin).send(body as object);
+}
+
+describe('send test message', () => {
+  const TEXT = 'Your order #12 is ready for pickup.';
+
+  it('sends from the env phone number and returns the message ID', async () => {
+    const { app, graph } = setup();
+    const { cookie } = await login(app);
+    const info = vi.spyOn(logger, 'info');
+    const res = await postSend(app, cookie, { to: '923001234567', text: `  ${TEXT}  ` });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, messageId: 'wamid.TEST123' });
+    expect(graph.sendText).toHaveBeenCalledWith('100000000000001', ENV_TOKEN, '923001234567', TEXT);
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain('***4567');
+    expect(logged).not.toContain('923001234567');
+    expect(logged).not.toContain(TEXT);
+    noSecrets(JSON.stringify(res.body));
+    info.mockRestore();
+  });
+
+  it('uses the connected phone number and its token', async () => {
+    const key = deriveKey(APP_SECRET, 'token-encryption');
+    const wabaId = '300000000000003';
+    const connected = { wabaId, phoneNumberId: '400000000000004', accessTokenEnc: sealToken(key, BUSINESS_TOKEN, wabaId), featureType: '', subscribed: true };
+    const { app, graph } = setup({}, [connected]);
+    const { cookie } = await login(app);
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).status).toBe(200);
+    expect(graph.sendText).toHaveBeenCalledWith('400000000000004', BUSINESS_TOKEN, '923001234567', TEXT);
+  });
+
+  it('refuses when the connected account has no phone number ID or cannot be read', async () => {
+    const key = deriveKey(APP_SECRET, 'token-encryption');
+    const wabaId = '300000000000003';
+    const noPhone = { wabaId, phoneNumberId: null, accessTokenEnc: sealToken(key, BUSINESS_TOKEN, wabaId), featureType: '', subscribed: true };
+    const first = setup({}, [noPhone]);
+    const a = await login(first.app);
+    const res1 = await postSend(first.app, a.cookie, { to: '923001234567', text: TEXT });
+    expect(res1.status).toBe(409);
+    expect(res1.body.error).toContain('phone number ID');
+
+    const unreadable = { ...noPhone, phoneNumberId: '400000000000004', accessTokenEnc: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' };
+    const second = setup({}, [unreadable]);
+    const b = await login(second.app);
+    const res2 = await postSend(second.app, b.cookie, { to: '923001234567', text: TEXT });
+    expect(res2.status).toBe(409);
+    expect(first.graph.sendText).not.toHaveBeenCalled();
+    expect(second.graph.sendText).not.toHaveBeenCalled();
+  });
+
+  it('needs a session and the same origin', async () => {
+    const { app, graph } = setup();
+    expect((await postSend(app, '', { to: '923001234567', text: TEXT })).status).toBe(401);
+    const { cookie } = await login(app);
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT }, 'https://evil.example')).status).toBe(403);
+    expect(graph.sendText).not.toHaveBeenCalled();
+  });
+
+  it('checks the number and the text before calling Meta', async () => {
+    const { app, graph } = setup();
+    const { cookie } = await login(app);
+    for (const body of [
+      { to: '+923001234567', text: TEXT },
+      { to: '03001234567', text: TEXT },
+      { to: '1234567', text: TEXT },
+      { to: '1234567890123456', text: TEXT },
+      { to: '923001234567', text: '   ' },
+      { to: '923001234567', text: 'x'.repeat(1001) },
+      { to: '923001234567' },
+    ]) {
+      const res = await postSend(app, cookie, body);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBeTruthy();
+    }
+    expect((await postSend(app, cookie, { to: '923001234567', text: 'x'.repeat(1000) })).status).toBe(200);
+    expect(graph.sendText).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains Meta errors in plain words', async () => {
+    const { app, graph } = setup();
+    const { cookie } = await login(app);
+    graph.sendText.mockRejectedValueOnce(new AdminGraphError('(#131030) Recipient phone number not in allowed list (code 131030)', 400, 131030));
+    const notAllowed = await postSend(app, cookie, { to: '923001234567', text: TEXT });
+    expect(notAllowed.status).toBe(400);
+    expect(notAllowed.body.error).toContain('allowed list');
+    expect(notAllowed.body.error).toContain('API Setup');
+
+    graph.sendText.mockRejectedValueOnce(new AdminGraphError('Message failed to send (code 131047)', 400, 131047));
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).body.error).toContain('24 hours');
+
+    graph.sendText.mockRejectedValueOnce(new AdminGraphError('Session has expired (code 190)', 400, 190));
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).body.error).toContain('access token');
+
+    graph.sendText.mockRejectedValueOnce(new AdminGraphError('Something else (code 100)', 400, 100));
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).body.error).toBe('Something else (code 100)');
+  });
+
+  it('stops sending after the rate limit', async () => {
+    const { app, graph } = setup({}, [], new SendLimiter(2, 60_000, 100, 60_000));
+    const { cookie } = await login(app);
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).status).toBe(200);
+    expect((await postSend(app, cookie, { to: '923001234567', text: TEXT })).status).toBe(200);
+    const limited = await postSend(app, cookie, { to: '923001234567', text: TEXT });
+    expect(limited.status).toBe(429);
+    expect(limited.body.error).toContain('minute');
+    expect(graph.sendText).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('admin browser script', () => {
   it('is valid JavaScript and checks the Facebook origin', async () => {
     const { ADMIN_SCRIPT } = await import('../../src/admin/page.js');
@@ -292,6 +406,16 @@ describe('admin browser script', () => {
     const pattern = /\/\^https:\\\/\\\/\(\[a-z0-9-\]\+\\\.\)\*facebook\\\.com\$\//;
     expect(ADMIN_SCRIPT).toMatch(pattern);
     expect(ADMIN_SCRIPT).not.toContain('innerHTML');
+    expect(ADMIN_SCRIPT).toContain('/admin/whatsapp/send');
+  });
+
+  it('shows the send form on the page', async () => {
+    const { app } = setup();
+    const { cookie } = await login(app);
+    const res = await request(app).get('/admin/whatsapp').set('Cookie', cookie);
+    expect(res.text).toContain('Send test message');
+    expect(res.text).toContain('id="s-to"');
+    expect(res.text).toContain('maxlength="1000"');
   });
 
   it('is served as JavaScript', async () => {

@@ -75,4 +75,34 @@ describe('GraphAdmin', () => {
     const graph = new GraphAdmin({ baseUrl: 'https://graph.example', version: 'v26.0', appId: '1', appSecret: APP_SECRET, fetchImpl });
     await expect(graph.listPhoneNumbers('1', TOKEN)).rejects.toThrow('Could not reach Meta');
   });
+
+  it('sends a text message from the phone number ID with the token in the header only', async () => {
+    const { graph, calls } = client([{ status: 200, body: { messaging_product: 'whatsapp', messages: [{ id: 'wamid.ABC123' }] } }]);
+    expect(await graph.sendText('900000000000009', TOKEN, '923001234567', 'Hello there')).toEqual({ messageId: 'wamid.ABC123' });
+    expect(calls[0]?.url).toBe('https://graph.example/v26.0/900000000000009/messages');
+    expect(calls[0]?.url).not.toContain(TOKEN);
+    expect(calls[0]?.init.method).toBe('POST');
+    expect((calls[0]?.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: '923001234567',
+      type: 'text',
+      text: { preview_url: false, body: 'Hello there' },
+    });
+  });
+
+  it('keeps the Meta error code when a send fails', async () => {
+    const { graph } = client([
+      { status: 400, body: { error: { message: '(#131030) Recipient phone number not in allowed list', code: 131030 } } },
+    ]);
+    const err = await graph.sendText('9', TOKEN, '923001234567', 'Hi').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AdminGraphError);
+    expect((err as AdminGraphError).metaCode).toBe(131030);
+  });
+
+  it('refuses an answer without a message ID', async () => {
+    const { graph } = client([{ status: 200, body: { messages: [] } }]);
+    await expect(graph.sendText('9', TOKEN, '923001234567', 'Hi')).rejects.toThrow('Meta did not return a message ID');
+  });
 });
