@@ -62,6 +62,16 @@ const envSchema = z
     META_WABA_ID: z.string().regex(/^\d+$/),
     META_BUSINESS_NUMBER: digits,
     META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v26.0'),
+    /** Admin page (/admin/whatsapp). Empty or shorter than 12 characters = the page is off. */
+    ADMIN_PASSWORD: z.string().optional().default(''),
+    /** Meta app ID and Embedded Signup configuration ID, for the "Connect WhatsApp Business" button. */
+    META_APP_ID: z.string().trim().regex(/^(\d+)?$/, 'digits only').optional().default(''),
+    META_ES_CONFIG_ID: z.string().trim().regex(/^(\d+)?$/, 'digits only').optional().default(''),
+    /** true = Embedded Signup onboards a number that stays on the WhatsApp Business app (coexistence). */
+    META_ES_COEXISTENCE: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
 
     SIMULATOR_GRAPH_PORT: z.coerce.number().int().positive().default(4001),
     SIMULATOR_GRAPH_URL: z.url().default('http://localhost:4001'),

@@ -8,11 +8,14 @@
  *    otherwise Meta would retry the same broken payload for 7 days
  */
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { GraphAdmin } from './admin/graphAdmin.js';
+import { registerAdminRoutes } from './admin/routes.js';
 import type { Adapters } from './adapters/index.js';
 import { env } from './config/env.js';
 import { handleEvent } from './core/inbound.js';
 import { logEvent } from './db/repos/eventLog.js';
 import * as webhookEvents from './db/repos/webhookEvents.js';
+import { whatsappAccountsRepo } from './db/repos/whatsappAccounts.js';
 import { registerLegalPages } from './legal/pages.js';
 import { logger } from './logger.js';
 import { parseWebhook, webhookFields } from './webhook/parse.js';
@@ -22,6 +25,7 @@ import { isSignatureHeader, verifySignature } from './webhook/signature.js';
 
 // Large enough for the chat history Meta sends when the number is connected (coexistence).
 const MAX_BODY = '3mb';
+const ADMIN_GRAPH_URL = 'https://graph.facebook.com';
 const LOG_BODY_ABOVE_BYTES = 1024 * 1024;
 
 const TRANSIENT_NODE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE']);
@@ -120,11 +124,33 @@ function onError(err: unknown, req: Request, res: Response, next: NextFunction):
 export function createApp(adapters: Adapters): express.Express {
   const app = express();
   app.disable('x-powered-by');
+  // Render's proxy ends TLS: trust one hop so req.protocol is https and req.ip is the visitor.
+  app.set('trust proxy', 1);
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
   registerLegalPages(app, env.PRIVACY_BUSINESS_NAME);
+  registerAdminRoutes(app, {
+    config: {
+      password: env.ADMIN_PASSWORD,
+      appSecret: env.META_APP_SECRET,
+      appId: env.META_APP_ID,
+      esConfigId: env.META_ES_CONFIG_ID,
+      coexistence: env.META_ES_COEXISTENCE,
+      graphVersion: env.META_GRAPH_VERSION,
+      envWabaId: env.META_WABA_ID,
+      envAccessToken: env.META_ACCESS_TOKEN,
+      secureCookie: env.NODE_ENV === 'production',
+    },
+    graph: new GraphAdmin({
+      baseUrl: env.MESSAGING_PROVIDER === 'simulator' ? env.SIMULATOR_GRAPH_URL : ADMIN_GRAPH_URL,
+      version: env.META_GRAPH_VERSION,
+      appId: env.META_APP_ID,
+      appSecret: env.META_APP_SECRET,
+    }),
+    accounts: whatsappAccountsRepo,
+  });
   app.get('/webhook', verifyWebhook);
   // Raw body is required: the signature is computed over the exact bytes Meta sent.
   app.post('/webhook', requireSignatureHeader, express.raw({ type: '*/*', limit: MAX_BODY }), (req, res, next) => {

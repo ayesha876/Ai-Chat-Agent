@@ -48,7 +48,7 @@ loop writes outbox orders to the sheet.
 ```
 src/
   server.ts          entry point (HTTP server, reply worker, sheet writer)
-  app.ts             Express app: /health, /webhook, /privacy and /data-deletion routes
+  app.ts             Express app: /health, /webhook, /privacy, /data-deletion and /admin/whatsapp routes
   config/            env validation (env.ts) and rules.yaml loader (rules.ts)
   webhook/           signature check, payload parsing, sanitizing
   core/              business logic (agent, reply, replyWorker, ruleEngine, mode,
@@ -100,7 +100,7 @@ Variables: `NODE_ENV`, `PORT`, `LOG_LEVEL`, `MESSAGING_PROVIDER`, `LLM_PROVIDER`
 `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `BRAND_NAME`, `PRIVACY_BUSINESS_NAME`, `SHEETS_PROVIDER`, `ORDERS_CSV_PATH`,
 `ALERT_PROVIDER`, `ALERT_TEMPLATE_NAME`, `ALERT_TEMPLATE_LANGUAGE`, `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_CA_CERT`, `DB_SCHEMA`, `META_APP_SECRET`,
 `META_VERIFY_TOKEN`, `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_WABA_ID`, `META_BUSINESS_NUMBER`,
-`META_GRAPH_VERSION`, `SIMULATOR_GRAPH_PORT`, `SIMULATOR_GRAPH_URL`, `SIMULATOR_WEBHOOK_URL`,
+`META_GRAPH_VERSION`, `ADMIN_PASSWORD`, `META_APP_ID`, `META_ES_CONFIG_ID`, `META_ES_COEXISTENCE`, `SIMULATOR_GRAPH_PORT`, `SIMULATOR_GRAPH_URL`, `SIMULATOR_WEBHOOK_URL`,
 `OWNER_ADMIN_NUMBER`.
 
 For the simulator, the `META_*` values can be any test values (for example digits for the IDs and any
@@ -125,7 +125,7 @@ npm run dev      # development, auto reload
 npm start        # normal start
 ```
 
-The server listens on `PORT` (default 3000) and exposes `GET /health`, `GET/POST /webhook`, and the public `GET /privacy` and `GET /data-deletion` pages Meta needs for Live mode.
+The server listens on `PORT` (default 3000) and exposes `GET /health`, `GET/POST /webhook`, the public `GET /privacy` and `GET /data-deletion` pages Meta needs for Live mode, and the password-protected `GET /admin/whatsapp` page (Embedded Signup, phone numbers, message templates; off until `ADMIN_PASSWORD` has 12+ characters).
 
 ### Simulator
 
